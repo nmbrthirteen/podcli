@@ -25,6 +25,14 @@ _LOUDNORM_TP = -1.5
 # Trims land this far under the ceiling, so one retry is normally enough.
 _TRIM_MARGIN = 0.2
 _MAX_TRIMS = 2
+# Nothing measures the last trim, so it lands this much further under. Gain
+# is linear, so the last reading sizes it. A limiter cannot do this job: the
+# AAC encode overshoots after it, and a hot clip limited to -2.5 dBFS still
+# encoded to +0.2 dBTP.
+_FINAL_MARGIN = 1.0
+# With no reading the overshoot is unknown, so the trim covers the worst seen:
+# loudnorm aimed at -2 once encoded to -0.2 dBTP.
+_UNMEASURED_TRIM = -3.0
 
 
 def normalize_audio(
@@ -41,7 +49,9 @@ def normalize_audio(
 
     The encoded result is then measured, and if the encode pushed the true
     peak over the ceiling the audio is redone with the gain trimmed by the
-    overshoot. The picture is stream-copied every time.
+    overshoot. An output still over after the last trim, or one that could
+    not be measured, gets one final unmeasured trim with extra room. The
+    picture is stream-copied every time.
     """
     timeout = ffmpeg_timeout(get_media_duration_seconds(input_path))
 
@@ -71,8 +81,7 @@ def normalize_audio(
         # Single-pass fallback.
         af_filter = f"loudnorm=I={target_lufs}:TP={_LOUDNORM_TP}:LRA=11"
 
-    trim_db = 0.0
-    for _ in range(_MAX_TRIMS + 1):
+    def encode(trim_db: float) -> None:
         af = f"{af_filter},volume={trim_db:.2f}dB" if trim_db else af_filter
         cmd = [
             "ffmpeg", "-y",
@@ -88,26 +97,37 @@ def normalize_audio(
         result = proc_run(cmd, timeout=timeout, check=False)
         if result.returncode != 0:
             raise RuntimeError(f"FFmpeg normalize failed: {result.stderr[-500:]}")
+
+    trim_db = 0.0
+    for _ in range(_MAX_TRIMS + 1):
+        encode(trim_db)
         peak = measure_true_peak(output_path, timeout)
+        if peak is None:
+            encode(trim_db + _UNMEASURED_TRIM)
+            return output_path
         step = peak_trim_db(peak)
         if step == 0.0:
-            break
+            return output_path
         trim_db += step
+    encode(trim_db - _FINAL_MARGIN)
     return output_path
 
 
-def peak_trim_db(true_peak: float | None, ceiling: float = TRUE_PEAK_CEILING) -> float:
+def peak_trim_db(true_peak: float, ceiling: float = TRUE_PEAK_CEILING) -> float:
     """Gain change, in dB, that brings a measured true peak under the ceiling.
 
-    0.0 when it is already under, or when nothing could be measured.
+    0.0 when it is already under, silence included.
     """
-    if true_peak is None or true_peak <= ceiling:
+    if true_peak <= ceiling:
         return 0.0
     return round(ceiling - true_peak - _TRIM_MARGIN, 2)
 
 
 def measure_true_peak(path: str, timeout: float) -> float | None:
-    """The file's audio true peak in dBTP, from ebur128, or None."""
+    """The file's audio true peak in dBTP, from ebur128.
+
+    -inf for a silent track, None when the measurement failed.
+    """
     cmd = [
         "ffmpeg", "-nostats", "-i", path,
         "-map", "0:a:0", "-af", "ebur128=peak=true", "-f", "null", "-",
@@ -128,7 +148,7 @@ def _parse_true_peak(stderr: str | None) -> float | None:
     if not match:
         return None
     value = match.group(1)
-    return None if value.endswith("inf") else float(value)
+    return float("-inf") if value.endswith("inf") else float(value)
 
 
 def _parse_loudnorm_stats(stderr: str) -> dict | None:
