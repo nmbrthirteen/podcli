@@ -97,15 +97,26 @@ class InsetGeometryTests(unittest.TestCase):
     def test_the_main_picture_moves_so_the_face_misses_the_inset(self):
         pip = L.Box(636, 200, 324, 404)
         face = L.Box(365, 400, 350, 400)
-        dx = L.clear_of_pip(face, pip, 24)
+        dx = L.clear_of_pip(face, pip, 24, 1080)
         self.assertLess(dx, 0)
         self.assertLessEqual(face.x + face.w + dx, pip.x - 24)
-        self.assertEqual(L.clear_of_pip(L.Box(365, 700, 350, 400), pip, 24), 0)
-        self.assertEqual(L.clear_of_pip(L.Box(100, 300, 300, 300), pip, 24), 0)
+        self.assertEqual(L.clear_of_pip(L.Box(365, 700, 350, 400), pip, 24, 1080), 0)
+        self.assertEqual(L.clear_of_pip(L.Box(100, 300, 300, 300), pip, 24, 1080), 0)
 
     def test_a_face_under_a_left_inset_moves_right(self):
         pip = L.Box(120, 200, 324, 404)
-        self.assertGreater(L.clear_of_pip(L.Box(400, 400, 300, 300), pip, 24), 0)
+        self.assertGreater(L.clear_of_pip(L.Box(400, 400, 300, 300), pip, 24, 1080), 0)
+
+    def test_a_close_up_moves_only_as_far_as_keeps_the_whole_head_in_frame(self):
+        pip = L.Box(636, 200, 324, 404)
+        face = L.Box(200, 400, 500, 500)
+        head = L.Box(100, 300, 700, 700)
+        dx = L.clear_of_pip(face, pip, 24, 1080, keep=head)
+        self.assertEqual(head.x + dx, 24)
+
+    def test_an_inset_over_the_hair_alone_moves_nothing(self):
+        pip = L.Box(636, 200, 324, 404)
+        self.assertEqual(L.clear_of_pip(L.Box(300, 700, 480, 500), pip, 24, 1080, keep=L.Box(200, 500, 700, 800)), 0)
 
 
 class WideGeometryTests(unittest.TestCase):
@@ -227,6 +238,26 @@ class SeatTests(unittest.TestCase):
     def test_an_empty_seat_is_none(self):
         held = L.seat_faces([(0.0, [face(1490)])], (400, 1500))[0][1]
         self.assertIsNone(held[0])
+
+
+class LaneTests(unittest.TestCase):
+    def test_each_seat_keeps_to_its_side_of_the_midpoint(self):
+        self.assertEqual(L.lanes_between((440, 840), 1280), [(0, 640), (640, 1280)])
+
+    def test_a_crop_stays_inside_its_lane(self):
+        keys = L.follow_path([(i / 10, 600.0) for i in range(20)], 400, 1280, lane=(0, 640))
+        self.assertTrue(all(x + 400 <= 640 for _, x in keys))
+
+    def test_a_person_wider_than_their_side_is_zoomed_to_fit_it(self):
+        faces = [(i / 10, face(300, fw=220, cy=320)) for i in range(30)]
+        person = L.frame_person(faces, 1280, 720, 1080 / 954, L.SPLIT_FACE_SHARE, 3.0, lane=(0, 630))
+        self.assertLessEqual(person.crop_w, 630)
+        self.assertAlmostEqual(person.crop_w / person.crop_h, 1080 / 954, places=1)
+        self.assertTrue(all(x + person.crop_w <= 630 for _, x in person.keys))
+
+    def test_a_lane_narrower_than_the_crop_is_ignored(self):
+        self.assertEqual(L.fit_lane((0, 300), 400, 1280), (0, 880))
+        self.assertEqual(L.fit_lane((640, 1280), 400, 1280), (640, 880))
 
 
 class PathTests(unittest.TestCase):

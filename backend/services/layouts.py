@@ -56,6 +56,13 @@ HEAD_LINE = 0.40
 # is never blown up past what the source resolution can hold.
 MIN_CROP_SHARE = 0.34
 
+# A head is this much wider and taller than the face box YuNet draws.
+HEAD_WIDTH = 1.5
+HEAD_HEIGHT = 1.4
+# YuNet's box centres near the bridge of the nose; the brows sit this share
+# of its height above that, and the forehead above them may be covered.
+BROW_LINE = 0.2
+
 PIP_WIDTH_SHARE = 0.30
 PIP_RADIUS_SHARE = 0.07
 PIP_OUTLINE_ALPHA = 0.55
@@ -216,18 +223,23 @@ def crop_top(face_cy: float, crop_h: int, src_h: int) -> int:
     return int(min(max(0.0, face_cy - crop_h * HEAD_LINE), src_h - crop_h))
 
 
-def clear_of_pip(face: Box, pip: Box, margin: int) -> int:
+def clear_of_pip(face: Box, pip: Box, margin: int, width: int, keep: Optional[Box] = None) -> int:
     """How far to move the main picture sideways so the face misses the inset.
 
-    Output pixels, negative to the left. Zero when they already miss.
+    Output pixels, negative to the left. Zero when they already miss: the
+    margin is kept sideways, and brows just under the inset's edge are clear.
+    Never
+    so far that `keep`, the head around the face, leaves a frame `width`
+    wide: on a close-up an inset over the hair beats half a head.
     """
-    if face.y >= pip.y + pip.h + margin or face.y + face.h <= pip.y - margin:
+    keep = keep or face
+    if face.y >= pip.y + pip.h or face.y + face.h <= pip.y:
         return 0
     if pip.x + pip.w / 2.0 > face.x + face.w / 2.0:
         overlap = face.x + face.w - (pip.x - margin)
-        return -overlap if overlap > 0 else 0
+        return -min(overlap, max(0, keep.x - margin)) if overlap > 0 else 0
     overlap = pip.x + pip.w + margin - face.x
-    return overlap if overlap > 0 else 0
+    return min(overlap, max(0, width - margin - keep.x - keep.w)) if overlap > 0 else 0
 
 
 # ── Who is on screen ────────────────────────────────────────────────────
@@ -413,6 +425,7 @@ def follow_path(
     crop_w: int,
     src_w: int,
     snaps: tuple = (),
+    lane: Optional[tuple[int, int]] = None,
 ) -> list[tuple[float, int]]:
     """[(t, crop_x)] for a crop that follows one face with the tripod camera.
 
@@ -421,8 +434,10 @@ def follow_path(
     between samples, which is a cut in the source. A hard cut lands exactly
     on its time, with the old position held up to it. Every move starts with
     a key holding where the camera sat, or the expression would spread the
-    move across the whole hold before it.
+    move across the whole hold before it. lane keeps the crop between two x
+    positions when it fits there.
     """
+    lo, hi = fit_lane(lane, crop_w, src_w)
     keys: list[tuple[float, int]] = []
     cam = None
     prev_t = 0.0
@@ -442,7 +457,7 @@ def follow_path(
         else:
             cam = update_tripod_camera(cam, cx, crop_w, src_w, max(0.01, t - prev_t),
                                        force_snap=snap and cx is not None)
-        x = int(min(max(0, cam - crop_w / 2.0), max(0, src_w - crop_w)))
+        x = int(min(max(lo, cam - crop_w / 2.0), hi))
         if keys and x != keys[-1][1]:
             held_until = t - 0.001 if snap else prev_t
             if held_until > keys[-1][0]:
@@ -453,6 +468,23 @@ def follow_path(
         if cx is not None:
             prev_cx = cx
     return keys
+
+
+def fit_lane(lane: Optional[tuple[int, int]], crop_w: int, src_w: int) -> tuple[int, int]:
+    """The lowest and highest crop x inside a lane, or the whole frame when it is too narrow."""
+    if lane is None or lane[1] - lane[0] < crop_w:
+        return 0, max(0, src_w - crop_w)
+    return max(0, lane[0]), min(lane[1], src_w) - crop_w
+
+
+def lanes_between(seats: tuple[int, int], src_w: int) -> list[tuple[int, int]]:
+    """Each seat's side of the frame, split halfway between them.
+
+    On a split-screen source that halfway line is the tile edge, and a crop
+    that crosses it shows a sliver of the other person.
+    """
+    mid = int((seats[0] + seats[1]) / 2)
+    return [(0, mid), (mid, src_w)]
 
 
 def path_expr(keys: list, duration: float, fallback_x: int) -> str:
@@ -658,26 +690,35 @@ def frame_person(
     duration: float,
     face_h: Optional[float] = None,
     fallback: Optional[Person] = None,
+    lane: Optional[tuple[int, int]] = None,
 ) -> Person:
     """A tracked crop of one person from their faces: [(t, face or None)].
 
     face_h fixes the face height the crop is sized from, so two people can
     share one crop size. With no face seen, the crop takes `fallback`'s size
     and height on the frame and sits centred, which suits a camera pointed
-    at that person.
+    at that person. lane keeps the crop on that person's side of the frame,
+    zooming in when the framing would be wider than their side.
     """
     seen = [f for _, f in faces if f is not None]
     if seen or fallback is None:
+        face_cy = _median_or([f["cy"] for f in seen], src_h * 0.4)
         crop_w, crop_h, crop_y = person_crop(
             face_h or _median_or([f["fh"] for f in seen], src_h * 0.2),
-            _median_or([f["cy"] for f in seen], src_h * 0.4),
-            aspect, src_w, src_h, face_share,
+            face_cy, aspect, src_w, src_h, face_share,
         )
+        if lane is not None and crop_w > lane[1] - lane[0]:
+            crop_w = even(lane[1] - lane[0] - 1)
+            crop_h = even(crop_w / aspect - 1)
+            crop_y = crop_top(face_cy, crop_h, src_h)
     else:
         crop_w, crop_h, crop_y = fallback.crop_w, fallback.crop_h, fallback.crop_y
-    keys = follow_path([(t, None if f is None else float(f["cx"])) for t, f in faces], crop_w, src_w)
-    person = Person(crop_w, crop_h, crop_y, path_expr(keys, duration, max(0, (src_w - crop_w) // 2)), keys)
+    keys = follow_path([(t, None if f is None else float(f["cx"])) for t, f in faces], crop_w, src_w, lane=lane)
+    lo, hi = fit_lane(lane, crop_w, src_w)
+    person = Person(crop_w, crop_h, crop_y, path_expr(keys, duration, (lo + hi) // 2), keys)
     person.x_expr = _look_room(person, faces, src_w)
+    if (lo, hi) != (0, max(0, src_w - crop_w)):
+        person.x_expr = f"clip({person.x_expr}\\,{lo}\\,{hi})"
     return person
 
 
@@ -705,16 +746,20 @@ def blurred_fit_graph(source_path: str, width: int, height: int, box: Box, darke
     The speaker crop's centre fallback draws the same picture without the
     darkening, for a wide source with no face to follow.
     """
+    from services.encoder import BT709_FRAMES
     from services.video_processor import _scale
 
     dim = (
         f",lutyuv=y=val*{WIDE_LUMA}:u=128+(val-128)*{WIDE_CHROMA}:v=128+(val-128)*{WIDE_CHROMA}"
         if darken else ""
     )
+    # Blurred at a quarter of the size and scaled back up: the same picture
+    # as a full-size boxblur=25:3, in a fifth of the time.
+    small_w, small_h = even(width / 4), even(height / 4)
     return (
         f"[0:v]split[bg][fg];"
-        f"[bg]{_scale(width, height, source_path, 'force_original_aspect_ratio=increase')},"
-        f"crop={width}:{height},boxblur=25:3{dim}[bbg];"
+        f"[bg]{_scale(small_w, small_h, source_path, 'force_original_aspect_ratio=increase')},"
+        f"crop={small_w}:{small_h},boxblur=6:3{dim},scale={width}:{height}:flags=bilinear,{BT709_FRAMES}[bbg];"
         f"[fg]{_scale(box.w, box.h, source_path)}[sfg];"
         f"[bbg][sfg]overlay={box.x}:{box.y}[v]"
     )
@@ -838,7 +883,11 @@ def render_split(
             return None
         seated = seat_faces(detections, seats)
         faces = [[(t, held[k]) for t, held in seated] for k in (0, 1)]
-        people = [frame_person(faces[k], src_w, src_h, aspect, SPLIT_FACE_SHARE, duration) for k in (0, 1)]
+        lanes = lanes_between(seats, src_w)
+        people = [
+            frame_person(faces[k], src_w, src_h, aspect, SPLIT_FACE_SHARE, duration, lane=lanes[k])
+            for k in (0, 1)
+        ]
         sources = [input_path, input_path]
         inputs = ["-i", input_path]
         chains = ["[0:v]split=2[c0][c1]"]
@@ -925,8 +974,14 @@ def render_inset(
         [(t, None if f is None else float(f["cx"])) for t, f in main_faces],
         main_w, src_w, tuple(a for a, _, _ in runs[1:]),
     )
+    if seated:
+        lanes = [fit_lane(lane, main_w, src_w) for lane in lanes_between(seats, src_w)]
+        main_keys = [
+            (t, min(max(x, lanes[seat_at(runs, t)][0]), lanes[seat_at(runs, t)][1])) for t, x in main_keys
+        ]
+    # No look room here: it leads the face away from where it points, which
+    # is the corner the inset takes.
     main = Person(main_w, main_h, main_y, path_expr(main_keys, duration, max(0, (src_w - main_w) // 2)), main_keys)
-    main.x_expr = _look_room(main, main_faces, src_w)
     scale = width / main_w
 
     def corner_for(seat: int) -> str:
@@ -936,15 +991,21 @@ def render_inset(
                    if f is not None and seat_at(runs, t) == seat]
         return inset_corner(_median_or(yaws, 0.0) if yaws else None, _median_or(offsets, 0.0))
 
-    def face_box(seat: int) -> Optional[Box]:
+    def shift_for(seat: int, pip: Box) -> int:
+        """The sideways move, in output pixels, that keeps this seat's face clear of the inset."""
         rel = [(t, f) for t, f in main_faces if f is not None and seat_at(runs, t) == seat]
         if not rel:
-            return None
-        cx = _median_or([f["cx"] - _keyframe_x(main_keys, t) for t, f in rel], main_w / 2.0)
-        cy = _median_or([f["cy"] - main_y for _, f in rel], main_h / 2.0)
-        fw = _median_or([f["fw"] for _, f in rel], 0.0)
-        fh = _median_or([f["fh"] for _, f in rel], 0.0)
-        return Box(int((cx - fw / 2) * scale), int((cy - fh / 2) * scale), int(fw * scale), int(fh * scale))
+            return 0
+        cx = _median_or([f["cx"] - _keyframe_x(main_keys, t) for t, f in rel], main_w / 2.0) * scale
+        cy = _median_or([f["cy"] - main_y for _, f in rel], main_h / 2.0) * scale
+        fw = _median_or([f["fw"] for _, f in rel], 0.0) * scale
+        fh = _median_or([f["fh"] for _, f in rel], 0.0) * scale
+        # Brows to chin: an inset over a forehead reads fine, one over the eyes does not.
+        face = Box(int(cx - fw / 2), int(cy - fh * BROW_LINE), int(fw), int(fh * (BROW_LINE + 0.5)))
+        # YuNet's box stops short of the hair and the ears.
+        head = Box(int(cx - fw * HEAD_WIDTH / 2), int(cy - fh * HEAD_HEIGHT * 0.55),
+                   int(fw * HEAD_WIDTH), int(fh * HEAD_HEIGHT))
+        return clear_of_pip(face, pip, LOGO_GAP, width, keep=head)
 
     pip_wide = bool(wide_pieces)
     p_aspect = pip_aspect(width, height, pip_wide)
@@ -968,17 +1029,24 @@ def render_inset(
             f"[{1 + n}:v]", f"[{2 + n}:v]", "pip0",
         )
         overlays.append(("pip0", box, None))
-        face = face_box(0)
-        shifts.append(clear_of_pip(face, box, LOGO_GAP) if face else 0)
+        shifts.append(shift_for(0, box))
     else:
         faces_by_seat = [[(t, held[k]) for t, held in seated] for k in (0, 1)]
         heights = [f["fh"] for _, held in seated for f in held if f is not None]
         # One crop size for both, so the inset never changes scale on a switch.
+        lanes = lanes_between(seats, src_w)
         pips = [
             frame_person(faces_by_seat[k], src_w, src_h, p_aspect, PIP_FACE_SHARE, duration,
-                         face_h=_median_or(heights, src_h * 0.2))
+                         face_h=_median_or(heights, src_h * 0.2), lane=lanes[k])
             for k in (0, 1)
         ]
+        narrowest = min(b - a for a, b in lanes)
+        if max(main_w, pips[0].crop_w) > narrowest:
+            # A close two-shot on a wide frame: any crop of one person holds both.
+            report["layout_reason"] = (
+                "inset needs a crop that holds one person, and every crop this frame's shape holds both"
+            )
+            return None
         boxes = [inset_box(width, height, corner_for(1 - k), p_aspect, logo_corner, logo_scale) for k in (0, 1)]
         shown = [k for k in (0, 1) if any(seat != k for _, _, seat in runs)]
         inputs += _mask_inputs(boxes[0], folder, duration)
@@ -992,9 +1060,7 @@ def render_inset(
             )
             when = "+".join(f"between(t\\,{a:.3f}\\,{b:.3f})" for a, b, seat in runs if seat != k)
             overlays.append((f"pip{k}", boxes[k], when))
-        for _, _, seat in runs:
-            face = face_box(seat)
-            shifts.append(clear_of_pip(face, boxes[1 - seat], LOGO_GAP) if face else 0)
+        shifts.extend(shift_for(seat, boxes[1 - seat]) for _, _, seat in runs)
 
     if any(shifts):
         moves = [-round(dx / scale) for dx in shifts]
@@ -1101,9 +1167,9 @@ def frame_clip(
         return result
 
     seen = sum(1 for _, faces in detections if faces)
-    report["layout_warning"] = (
-        f"{layout} needs two people on screen and found "
-        f"{'one' if seen else 'no face'}, so this clip rendered as speaker"
+    reason = report.pop("layout_reason", None) or (
+        f"{layout} needs two people on screen and found {'one' if seen else 'no face'}"
     )
+    report["layout_warning"] = f"{reason}, so this clip rendered as speaker"
     log_event("layout", "fallback", level="warn", asked=layout, to="speaker")
     return speaker(sampled)
