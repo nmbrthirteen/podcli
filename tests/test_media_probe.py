@@ -199,6 +199,38 @@ class VideoProcessorReExportsTests(unittest.TestCase):
 
 
 class CpuFlagsAndTimeoutTests(unittest.TestCase):
+    def test_cpu_recovery_keeps_the_delivery_ceiling(self):
+        from services import encoder
+        old = os.environ.get("PODCLI_QUALITY")
+        try:
+            for quality in media_probe.QUALITY_PRESETS:
+                os.environ["PODCLI_QUALITY"] = quality
+                flags = media_probe.cpu_flags()
+                self.assertEqual(flags[flags.index("-maxrate") + 1], encoder.DELIVERY_MAXRATE)
+                self.assertEqual(flags[flags.index("-bufsize") + 1], encoder.DELIVERY_BUFSIZE)
+                self.assertEqual(
+                    flags[flags.index("-crf") + 1], media_probe.QUALITY_PRESETS[quality]["crf"],
+                )
+        finally:
+            if old is None:
+                os.environ.pop("PODCLI_QUALITY", None)
+            else:
+                os.environ["PODCLI_QUALITY"] = old
+
+    def test_a_failed_hw_delivery_encode_retries_under_the_ceiling(self):
+        from services import encoder
+        fail = mock.Mock(returncode=1, stdout="", stderr="hw broke")
+        ok = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch.object(media_probe, "proc_run", side_effect=[fail, ok]) as run, \
+                mock.patch.object(media_probe, "get_video_encode_flags",
+                                  return_value=["-c:v", "h264_videotoolbox"]):
+            media_probe.run_ffmpeg_with_fallback(
+                ["ffmpeg", "-y", "-i", "in.mp4"], ["-an"], "out.mp4", duration_s=1.0,
+            )
+        retry = run.call_args_list[1].args[0]
+        self.assertIn("libx264", retry)
+        self.assertEqual(retry[retry.index("-maxrate") + 1], encoder.DELIVERY_MAXRATE)
+
     def test_cpu_flags_follow_podcli_quality(self):
         old = os.environ.get("PODCLI_QUALITY")
         try:

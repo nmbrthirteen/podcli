@@ -20,6 +20,8 @@ import sys
 from typing import Optional
 
 from services.encoder import (
+    DELIVERY_BUFSIZE,
+    DELIVERY_MAXRATE,
     get_video_encode_flags,
     intermediate_x264_flags,
 )
@@ -40,14 +42,15 @@ QUALITY_PRESETS = {
 
 
 def cpu_flags() -> list:
-    """libx264 flags for the current PODCLI_QUALITY. Read at call time so a
-    `process --quality` set after import is what actually encodes."""
+    """libx264 delivery flags for the current PODCLI_QUALITY. Read at call
+    time so a `process --quality` set after import is what actually encodes."""
     quality = os.environ.get("PODCLI_QUALITY", "high")
     qp = QUALITY_PRESETS.get(quality, QUALITY_PRESETS["high"])
     return [
         "-c:v", "libx264",
         "-crf", qp["crf"],
         "-preset", qp["preset"],
+        "-maxrate", DELIVERY_MAXRATE, "-bufsize", DELIVERY_BUFSIZE,
         "-profile:v", "high",
         "-pix_fmt", "yuv420p",
     ]
