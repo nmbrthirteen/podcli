@@ -1377,15 +1377,19 @@ def generate_clip(
             else:
                 cut_segment(video_path, segment_path, start_second, end_second)
 
+        # A tag that arrived as "[", "Laughter", "]" is only recognisable
+        # whole, so it comes out before a range filter can cut it in half.
+        spoken_words = split_non_speech(transcript_words)[0] if transcript_words else transcript_words
+
         # Remap transcript words for multi-segment clips, range by range in
         # playback order, so a repeated hook's words appear twice.
         # Needed before crop (speaker detection) and captions.
         remapped_words: list[dict] = []
-        if play_ranges and transcript_words:
+        if play_ranges and spoken_words:
             cumulative_t = 0.0
             for i, seg in enumerate(play_ranges):
                 seg_words = [
-                    w for w in transcript_words
+                    w for w in spoken_words
                     if w["end"] > seg["start"] and w["start"] < seg["end"]
                 ]
                 # Each part is encoded separately before the concat, and an
@@ -1419,9 +1423,9 @@ def generate_clip(
         else:
             # Filter words to just this clip's time range
             crop_words = [
-                w for w in transcript_words
+                w for w in spoken_words
                 if w["end"] > start_second and w["start"] < end_second
-            ] if transcript_words else transcript_words
+            ] if spoken_words else spoken_words
             crop_clip_start = start_second
             caption_time_offset = start_second
 
@@ -1502,11 +1506,10 @@ def generate_clip(
                 clip_words = remapped_words
             else:
                 clip_words = [
-                    w for w in (transcript_words or [])
+                    w for w in (spoken_words or [])
                     if w["end"] > start_second and w["start"] < end_second
                 ]
 
-            clip_words, _ = split_non_speech(clip_words)
             words_in_range = len(clip_words)
 
             # Clean filler words

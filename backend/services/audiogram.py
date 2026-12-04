@@ -16,6 +16,7 @@ from typing import Optional
 import numpy as np
 
 from services.media_probe import get_video_info
+from services.non_speech import split_non_speech
 from utils.proc import run as proc_run
 
 
@@ -181,13 +182,16 @@ def render_audiogram(
         raise ValueError(f"No audio to draw between {start_second}s and {end_second}s")
 
     # Word timings are absolute in the episode; the render starts at zero.
+    # Tags are split out of the whole list, since one cut by the window's
+    # start would leave "Laughter ]" behind as words.
+    spoken, _ = split_non_speech(transcript_words or [])
     words = [
         {
             "word": w.get("word", ""),
             "start": max(0.0, float(w.get("start", 0)) - start_second),
             "end": max(0.0, float(w.get("end", 0)) - start_second),
         }
-        for w in (transcript_words or [])
+        for w in spoken
         if start_second <= float(w.get("start", 0)) < end_second
     ]
 

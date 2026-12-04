@@ -1111,6 +1111,36 @@ class SidecarsAndCleanVariantTests(unittest.TestCase):
         for tag in ("[", "]", "Laughter", "applause"):
             self.assertNotIn(tag, srt_text)
 
+    def test_a_tag_split_across_the_clip_start_never_reaches_the_subtitles(self):
+        from services import clip_generator as cg
+
+        words = [
+            {"word": "[", "start": 0.6, "end": 0.7, "speaker": None},
+            {"word": "Laughter", "start": 0.7, "end": 1.2, "speaker": None},
+            {"word": "]", "start": 1.2, "end": 1.3, "speaker": None},
+            {"word": "hello", "start": 1.3, "end": 1.7, "speaker": None},
+            {"word": "world.", "start": 1.7, "end": 2.1, "speaker": None},
+        ]
+        result = cg.generate_clip(
+            video_path=self.src,
+            start_second=0.8,
+            end_second=2.5,
+            caption_style="subtle",
+            crop_strategy="center",
+            transcript_words=words,
+            title="split_tag_test",
+            output_dir=os.path.join(self.tmpdir, "out_split_tag"),
+            captions=False,
+            write_subtitles=True,
+            clean_fillers=False,
+            trim_opening=False,
+        )
+        with open(result["srt_path"], encoding="utf-8") as f:
+            srt_text = f.read()
+        self.assertIn("hello world.", srt_text)
+        for tag in ("]", "Laughter"):
+            self.assertNotIn(tag, srt_text)
+
     def test_duration_is_content_length_not_the_file_with_intro_included(self):
         from services import clip_generator as cg
 
