@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"podcli/internal/backend"
 	"podcli/internal/config"
@@ -556,7 +558,18 @@ func mcpRegisteredToSelf() bool {
 	if err != nil {
 		return false
 	}
-	out, err := exec.Command(claude, "mcp", "get", "podcli").CombinedOutput()
+	return mcpGetMentions(claude, self)
+}
+
+// mcpGetMentions asks an agent CLI for its podcli entry. A CLI that blocks
+// (a locked keychain, a slow health check) would otherwise hang doctor and
+// every app waiting on it, so the check gives up after 10 seconds.
+func mcpGetMentions(cli, self string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, cli, "mcp", "get", "podcli")
+	cmd.WaitDelay = time.Second
+	out, err := cmd.CombinedOutput()
 	return err == nil && strings.Contains(string(out), self)
 }
 
@@ -587,8 +600,7 @@ func codexMCPRegisteredToSelf() bool {
 	if err != nil {
 		return false
 	}
-	out, err := exec.Command(codex, "mcp", "get", "podcli").CombinedOutput()
-	return err == nil && strings.Contains(string(out), self)
+	return mcpGetMentions(codex, self)
 }
 
 func mcpInstall() int {
