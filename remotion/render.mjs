@@ -387,6 +387,10 @@ async function main() {
       codec: "prores",
       proResProfile: "4444",
       pixelFormat: "yuva444p10le",
+      // The video under it is BT.709. An overlay in Remotion's default 601
+      // makes the composite convert every 12-bit 4:4:4 frame, which doubled
+      // its time.
+      colorSpace: "bt709",
       imageFormat: "png",
       outputLocation: captionOverlay,
       inputProps,
