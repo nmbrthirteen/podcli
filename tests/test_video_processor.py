@@ -52,6 +52,24 @@ class VideoProcessorTests(unittest.TestCase):
         self.assertGreaterEqual(run_ffmpeg.call_count, 2)
         self.assertEqual(run_ffmpeg.call_args_list[1].kwargs.get("label"), "outro_hardcut_soft_audio")
 
+    def test_concat_outro_reports_the_overlap_it_rendered(self):
+        def join(returncode):
+            report = {}
+            with mock.patch.object(vp, "get_dimensions", return_value=(1080, 1920)), \
+                 mock.patch.object(vp, "_get_media_duration_seconds", side_effect=[20.0, 5.0]), \
+                 mock.patch.object(vp, "_has_audio_stream", return_value=True), \
+                 mock.patch.object(vp, "get_video_encode_flags", return_value=vp.CPU_FLAGS), \
+                 mock.patch.object(vp.os.path, "exists", return_value=False), \
+                 mock.patch.object(vp, "_run_ffmpeg_with_fallback", side_effect=["/tmp/scaled.mp4", "/tmp/out.mp4"]), \
+                 mock.patch.object(vp, "proc_run", return_value=mock.Mock(returncode=returncode, stderr="")):
+                vp.concat_outro("/tmp/in.mp4", "/tmp/outro.mp4", "/tmp/out.mp4",
+                                crossfade_duration=0.5, report=report)
+            return report
+
+        self.assertEqual(join(0), {"overlap": 0.5})
+        # Both crossfades fail, so the join falls back to a hard cut.
+        self.assertEqual(join(1), {"overlap": 0.0})
+
     def test_soft_audio_fallback_removes_the_scaled_outro(self):
         out_dir = tempfile.mkdtemp()
         out = os.path.join(out_dir, "clip.mp4")

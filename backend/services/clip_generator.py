@@ -1717,6 +1717,9 @@ def generate_clip(
         # puts it in front of the clip.
         final_video_path = normalized_path
         intro_offset = 0.0
+        # Seconds each bookend overlaps the clip, as rendered. A failed
+        # crossfade falls back to a hard cut, so the requested fade can differ.
+        bookend_overlaps: dict = {}
         if intro_path and os.path.exists(intro_path):
             if progress_callback:
                 progress_callback(83, "Adding intro")
@@ -1728,8 +1731,10 @@ def generate_clip(
             scale_to_frame(intro_path, intro_scaled, cw, ch)
             with_intro_path = os.path.join(work_dir, "with_intro.mp4")
             clip_duration = _get_media_duration(final_video_path)
+            joined: dict = {}
             concat_outro(intro_scaled, final_video_path, with_intro_path,
-                         crossfade_duration=bookend_fade)
+                         crossfade_duration=bookend_fade, report=joined)
+            bookend_overlaps["intro"] = joined.get("overlap", 0.0)
             final_video_path = with_intro_path
             intro_offset = max(0.0, _get_media_duration(with_intro_path) - clip_duration)
 
@@ -1740,8 +1745,10 @@ def generate_clip(
 
             pre_outro_duration = _get_media_duration(final_video_path)
             with_outro_path = os.path.join(work_dir, "with_outro.mp4")
+            joined = {}
             concat_outro(final_video_path, outro_path, with_outro_path,
-                         crossfade_duration=bookend_fade)
+                         crossfade_duration=bookend_fade, report=joined)
+            bookend_overlaps["outro"] = joined.get("overlap", 0.0)
             final_video_path = with_outro_path
             outro_offset = max(0.0, _get_media_duration(with_outro_path) - pre_outro_duration)
 
@@ -1905,6 +1912,7 @@ def generate_clip(
         }
         if clean_output_path:
             out["clean_output_path"] = clean_output_path
+        out["bookend_overlaps"] = bookend_overlaps
         if hook:
             out["hook"] = hook
         warnings = [w for w in (caption_warning, length_warning, glyph_warning) if w]

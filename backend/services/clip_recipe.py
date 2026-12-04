@@ -94,6 +94,9 @@ def build(
         # What the render actually played, after the sentence snap and
         # tightening moved the requested ranges. Editor timelines read it.
         "play_ranges": result.get("play_ranges"),
+        # Seconds each bookend overlapped the clip in the render, keyed
+        # "intro"/"outro". A bookend missing here was not in the render.
+        "bookend_overlaps": result.get("bookend_overlaps"),
         "hook": clip.get("hook"),
         "trim_opening": clip.get("trim_opening"),
         "quality": quality,

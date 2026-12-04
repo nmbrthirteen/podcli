@@ -251,12 +251,13 @@ def test_reframe_centres_on_the_main_face_and_stays_in_frame(tmp_path):
     assert _reframe({}, split, source, 1080, 1920)[1] == "center"
 
 
-def _bookend_render(tmp_path, monkeypatch, *, rendered_frames, srt, **settings):
+def _bookend_render(tmp_path, monkeypatch, *, rendered_frames, srt, overlaps=None, deleted=(), **settings):
     """A recipe whose 10s body was rendered with bookends, with every probe stubbed."""
     from services import timeline_export as te
 
     for name in ("ep.mp4", "intro.mp4", "outro.mp4", "c.mp4"):
-        (tmp_path / name).write_bytes(b"x")
+        if name not in deleted:
+            (tmp_path / name).write_bytes(b"x")
     (tmp_path / "c.srt").write_text(srt, encoding="utf-8")
     probes = {
         "ep.mp4": dict(width=1920, height=1080, fps=30.0, duration_frames=30000, has_audio=True, audio_channels=2),
@@ -274,6 +275,8 @@ def _bookend_render(tmp_path, monkeypatch, *, rendered_frames, srt, **settings):
         "settings": {"format": "vertical", "crop_strategy": "center",
                      **{k: str(tmp_path / v) if k.endswith("_path") else v for k, v in settings.items()}},
     }
+    if overlaps is not None:
+        recipe["bookend_overlaps"] = overlaps
     return te.build_sequence(recipe, tmp_path / "c.mp4", words=[], face_map=None)
 
 
@@ -300,6 +303,37 @@ def test_bookend_without_fade_keeps_whole_bookends(tmp_path, monkeypatch):
     )
     assert [p.frames for p in seq.pieces] == [60, 300]
     assert seq.captions[0].start_frame == 60
+    assert "warning" not in info
+
+
+def test_bookends_use_the_overlap_the_render_recorded(tmp_path, monkeypatch):
+    # Both crossfades failed and the render hard cut: 2s + 10s + 3s = 15s.
+    seq, info = _bookend_render(
+        tmp_path, monkeypatch, rendered_frames=450, srt="1\n00:00:02,000 --> 00:00:03,000\nfirst\n",
+        intro_path="intro.mp4", outro_path="outro.mp4", bookend_fade=0.5,
+        overlaps={"intro": 0.0, "outro": 0.0},
+    )
+    intro, body, outro = seq.pieces
+    assert (intro.frames, body.frames, outro.frames, outro.source_start) == (60, 300, 90, Fraction(0))
+    assert seq.captions[0].start_frame == intro.frames
+    assert "warning" not in info
+
+
+def test_a_bookend_deleted_after_the_render_fails_the_clip(tmp_path, monkeypatch):
+    for overlaps in (None, {"intro": 0.5}):
+        with pytest.raises(ValueError, match="the intro this clip was rendered with is missing"):
+            _bookend_render(
+                tmp_path, monkeypatch, rendered_frames=345, srt="", deleted=("intro.mp4",),
+                intro_path="intro.mp4", bookend_fade=0.5, overlaps=overlaps,
+            )
+
+
+def test_a_bookend_the_render_never_used_stays_off(tmp_path, monkeypatch):
+    seq, info = _bookend_render(
+        tmp_path, monkeypatch, rendered_frames=300, srt="", deleted=("intro.mp4",),
+        intro_path="intro.mp4", bookend_fade=0.5, overlaps={},
+    )
+    assert [p.frames for p in seq.pieces] == [300]
     assert "warning" not in info
 
 
@@ -332,6 +366,18 @@ def test_recipe_records_play_ranges(tmp_path):
         quality=None,
     )
     assert recipe["play_ranges"] == played
+
+
+def test_recipe_records_the_rendered_bookend_overlaps(tmp_path):
+    recipe = clip_recipe.build(
+        video_path=str(tmp_path / "episode.mp4"),
+        clip={"start_second": 10.0, "end_second": 20.0, "title": "T"},
+        settings={},
+        result={"output_path": str(tmp_path / "T_short.mp4"), "bookend_overlaps": {"intro": 0.0}},
+        words_path=None,
+        quality=None,
+    )
+    assert recipe["bookend_overlaps"] == {"intro": 0.0}
 
 
 def _ffmpeg(*args):

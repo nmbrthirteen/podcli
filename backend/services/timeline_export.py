@@ -153,18 +153,20 @@ def build_sequence(recipe: dict, clip: Path, *, words: list, face_map: Optional[
             reframe=reframe,
         ))
     fade = float(settings.get("bookend_fade") or 0.0)
+    overlaps = recipe.get("bookend_overlaps")
     # The render crossfades each bookend into the clip, so the pair overlaps by
     # the fade. The overlapped part drops from the bookend's side, which keeps
     # the clip whole and lands it, and its captions, where the render put it.
-    intro = settings.get("intro_path")
-    if intro and os.path.isfile(intro):
-        piece = _whole(_media(Path(intro)), fps)
-        piece.frames -= round(_bookend_overlap(fade, piece.frames / fps, _seconds(pieces, fps)) * fps)
+    intro = _bookend_path(settings, overlaps, "intro")
+    if intro:
+        piece = _whole(_media(intro), fps)
+        overlap = _rendered_overlap(overlaps, "intro", fade, piece.frames / fps, _seconds(pieces, fps))
+        piece.frames -= round(overlap * fps)
         pieces.insert(0, piece)
-    outro = settings.get("outro_path")
-    if outro and os.path.isfile(outro):
-        piece = _whole(_media(Path(outro)), fps)
-        cut = round(_bookend_overlap(fade, _seconds(pieces, fps), piece.frames / fps) * fps)
+    outro = _bookend_path(settings, overlaps, "outro")
+    if outro:
+        piece = _whole(_media(outro), fps)
+        cut = round(_rendered_overlap(overlaps, "outro", fade, _seconds(pieces, fps), piece.frames / fps) * fps)
         piece.source_start += fx.frames_to_seconds(cut, fps)
         piece.frames -= cut
         pieces.append(piece)
@@ -236,6 +238,26 @@ def _whole(media: MediaClip, fps: float) -> Piece:
 
 def _seconds(pieces: list[Piece], fps: float) -> float:
     return sum(p.frames for p in pieces) / fps
+
+
+def _bookend_path(settings: dict, overlaps: Optional[dict], kind: str) -> Optional[Path]:
+    """The intro or outro file the render used, or None when it used none."""
+    path = settings.get(f"{kind}_path")
+    if not path:
+        return None
+    # Recipes from before bookend_overlaps cannot say whether the render found
+    # the file, so a missing one fails the clip rather than shifting captions.
+    if overlaps is not None and kind not in overlaps:
+        return None
+    if not os.path.isfile(path):
+        raise ValueError(f"the {kind} this clip was rendered with is missing: {path}")
+    return Path(path)
+
+
+def _rendered_overlap(overlaps: Optional[dict], kind: str, fade: float, first: float, second: float) -> float:
+    if overlaps is not None:
+        return float(overlaps.get(kind) or 0.0)
+    return _bookend_overlap(fade, first, second)
 
 
 def _bookend_overlap(fade: float, first: float, second: float) -> float:
