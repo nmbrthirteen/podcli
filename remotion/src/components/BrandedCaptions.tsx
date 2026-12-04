@@ -9,8 +9,8 @@ import {
   captionScale, LOGO_CAPTION_GAP, LOGO_HEIGHT, LOGO_INSET, safeFor,
 } from "../types";
 import { buildChunks, activeChunkAt, splitCaptionLines } from "../chunks";
-import { placeCaptionGroups } from "../placement";
 import type { FaceBand } from "../placement";
+import { useCaptionBottoms } from "./use-caption-bottoms";
 
 interface Props {
   words: Word[];
@@ -36,7 +36,6 @@ const MAX_CHARS_PER_CHUNK = 18;
 const LINE_HEIGHT = 1.25;
 const LINE_GAP = 8;
 const PILL_PAD = 4;
-const FACE_GAP = 24;
 const FLOOR = 80;
 
 /**
@@ -194,27 +193,23 @@ export const BrandedCaptions: React.FC<Props> = ({
 
   const fontSize = scaledStyle.fontSize;
 
-  const placements = useMemo(() => {
-    if (captionPosition !== "auto" || !faces || faces.length === 0) return null;
+  const rows = useMemo(
+    () => chunks.map((chunk) => (splitCaptionLines(chunk.words, 2, singleLine)[1].length > 0 ? 2 : 1)),
+    [chunks, singleLine],
+  );
 
-    return placeCaptionGroups(
-      chunks.map((chunk) => ({
-        start: chunk.start,
-        lines: splitCaptionLines(chunk.words, 2, singleLine)[1].length > 0 ? 2 : 1,
-      })),
+  const placements = useCaptionBottoms(
+    chunks,
+    rows,
+    { lineHeight: fontSize * LINE_HEIGHT + 2 * PILL_PAD * s, lineGap: LINE_GAP * s },
+    {
       faces,
-      {
-        height,
-        defaultBottom: bottomLogo ? Math.max(baseMargin, logoFloor) : baseMargin,
-        ceiling: Math.max(safeFor(width, height).top * s, topLogo ? logoFloor : 0),
-        lineHeight: fontSize * LINE_HEIGHT + 2 * PILL_PAD * s,
-        lineGap: LINE_GAP * s,
-        gap: FACE_GAP * s,
-      },
       shotCuts,
-    );
-  }, [chunks, faces, shotCuts, captionPosition, singleLine, height, width, s, fontSize,
-    baseMargin, bottomLogo, topLogo, logoFloor]);
+      captionPosition,
+      defaultBottom: bottomLogo ? Math.max(baseMargin, logoFloor) : baseMargin,
+      ceiling: Math.max(safeFor(width, height).top * s, topLogo ? logoFloor : 0),
+    },
+  );
 
   const placed = activeChunk && placements ? placements[chunks.indexOf(activeChunk)] : null;
   const captionBottom = placed ?? dynamicMargin;

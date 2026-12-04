@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { chooseBand, placeCaptionGroups } from "./placement";
+import { chooseBand, placeCaptionGroups, wrappedRows } from "./placement";
 import type { CaptionSpan, FaceBand, PlacementFrame } from "./placement";
 
 // Branded at 1080x1920: 420 margin, 100px type at 1.25 line height.
@@ -141,5 +141,68 @@ describe("placeCaptionGroups", () => {
     expect(placed[0]).toBeCloseTo(UNDER_NOSE);
     expect(placed[1]).toBe(420);
     expect(placeCaptionGroups([{ start: 1, lines: 1 }], [], FRAME)).toEqual([420]);
+  });
+});
+
+// Outline at 1080x1920: 460 margin, 96px type at 1.1, a 12.5px stroke.
+const OUTLINE: PlacementFrame = {
+  height: 1920,
+  defaultBottom: 460,
+  ceiling: 200,
+  lineHeight: 105.6,
+  lineGap: 2,
+  gap: 24,
+  padding: 12.48,
+};
+
+// Hormozi at 1080x1920: one box, 90px type at 1.2, 14px padding above and below.
+const HORMOZI: PlacementFrame = {
+  height: 1920,
+  defaultBottom: 400,
+  ceiling: 200,
+  lineHeight: 108,
+  lineGap: 0,
+  gap: 24,
+  padding: 28,
+};
+
+describe("wrappedRows", () => {
+  it("keeps words that fit on one row", () => {
+    expect(wrappedRows(["the", "whole", "thing"], 100, 960, 0.55)).toBe(1);
+  });
+
+  it("starts a row when the next word does not fit", () => {
+    // 17 characters fit a row at 100px and 0.55em.
+    expect(wrappedRows(["every", "single", "school", "kills", "it"], 100, 960, 0.55)).toBe(2);
+  });
+
+  it("breaks a word longer than the row across rows", () => {
+    expect(wrappedRows(["a", "x".repeat(40)], 100, 960, 0.55)).toBe(4);
+  });
+});
+
+describe("block heights per style", () => {
+  it("counts a box's padding once when it sits under the nose", () => {
+    const bottom = chooseBand(held(CLOSE, 0, 5), 1, HORMOZI);
+
+    expect(bottom).toBeCloseTo(1920 - CLOSE.nose! * 1920 - 108 - 28);
+  });
+
+  it("fits one outline row under the nose and keeps a four-row sentence low", () => {
+    expect(chooseBand(held(CLOSE, 0, 5), 1, OUTLINE)).toBeGreaterThan(OUTLINE.defaultBottom);
+    expect(chooseBand(held(CLOSE, 0, 5), 4, OUTLINE)).toBe(OUTLINE.defaultBottom);
+  });
+
+  it("sizes each shot for its tallest sentence", () => {
+    const placed = placeCaptionGroups(
+      [{ start: 1, lines: 1 }, { start: 3, lines: 4 }, { start: 12, lines: 1 }],
+      [...held(CLOSE, 0, 10), ...held(CLOSE, 10, 20)],
+      OUTLINE,
+      [10],
+    );
+
+    expect(placed[0]).toBe(OUTLINE.defaultBottom);
+    expect(placed[1]).toBe(OUTLINE.defaultBottom);
+    expect(placed[2]).toBeGreaterThan(OUTLINE.defaultBottom);
   });
 });

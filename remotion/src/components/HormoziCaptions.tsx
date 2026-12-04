@@ -1,11 +1,14 @@
-import React from "react";
+import React, { useMemo } from "react";
 import {
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
-import type { Word, CaptionStyle } from "../types";
-import { captionScale } from "../types";
+import type { Word, CaptionStyle, CaptionPosition } from "../types";
+import { captionScale, safeFor } from "../types";
 import { buildChunks, activeChunkAt } from "../chunks";
+import type { FaceBand } from "../placement";
+import { wrappedRows } from "../placement";
+import { GLYPH_EM, GLYPH_EM_CAPS, useCaptionBottoms } from "./use-caption-bottoms";
 import { MOTION, motionAt } from "../motion";
 import type { Motion } from "../motion";
 import { safeUpper } from "../text";
@@ -15,21 +18,52 @@ interface Props {
   style: CaptionStyle;
   singleLine?: boolean;
   motion?: Motion;
+  /** Faces over time; the captions hold one spot per shot clear of the mouth. */
+  faces?: FaceBand[] | null;
+  /** Clip seconds where the crop jumps or the layout switches. */
+  shotCuts?: number[];
+  captionPosition?: CaptionPosition;
 }
 
+const LINE_HEIGHT = 1.2;
+const PAD_Y = 14;
+const PAD_X = 32;
+const INSET = 60;
+
 export const HormoziCaptions: React.FC<Props> = ({
-  words, style, singleLine = false, motion,
+  words, style, singleLine = false, motion, faces, shotCuts, captionPosition = "auto",
 }) => {
   const frame = useCurrentFrame();
-  const { fps, height, durationInFrames } = useVideoConfig();
+  const { fps, width, height, durationInFrames } = useVideoConfig();
   const s = captionScale(height);
   const currentTime = frame / fps;
+  const fontSize = style.fontSize * s;
 
-  const chunks = buildChunks(words, {
+  const chunks = useMemo(() => buildChunks(words, {
     perChunk: style.wordsPerChunk,
     absorbTail: 1,
     clipEnd: durationInFrames / fps,
-  });
+  }), [words, style.wordsPerChunk, durationInFrames, fps]);
+
+  const rows = useMemo(() => chunks.map((chunk) => (singleLine ? 1 : wrappedRows(
+    chunk.words.map((w) => w.word),
+    fontSize,
+    width - 2 * (INSET + PAD_X) * s,
+    style.uppercase ? GLYPH_EM_CAPS : GLYPH_EM,
+  ))), [chunks, singleLine, fontSize, width, s, style.uppercase]);
+
+  const bottoms = useCaptionBottoms(
+    chunks,
+    rows,
+    { lineHeight: fontSize * LINE_HEIGHT, lineGap: 0, padding: 2 * PAD_Y * s },
+    {
+      faces,
+      shotCuts,
+      captionPosition,
+      defaultBottom: style.marginBottom * s,
+      ceiling: safeFor(width, height).top * s,
+    },
+  );
 
   const activeChunk = activeChunkAt(chunks, currentTime);
 
@@ -46,7 +80,7 @@ export const HormoziCaptions: React.FC<Props> = ({
     <div
       style={{
         position: "absolute",
-        bottom: style.marginBottom * s,
+        bottom: bottoms?.[chunks.indexOf(activeChunk)] ?? style.marginBottom * s,
         left: 0,
         right: 0,
         display: "flex",
@@ -59,16 +93,16 @@ export const HormoziCaptions: React.FC<Props> = ({
         style={{
           backgroundColor: style.background ?? "rgba(0, 0, 0, 0.8)",
           borderRadius: 16 * s,
-          padding: `${14 * s}px ${32 * s}px`,
-          maxWidth: `calc(100% - ${120 * s}px)`,
+          padding: `${PAD_Y * s}px ${PAD_X * s}px`,
+          maxWidth: `calc(100% - ${2 * INSET * s}px)`,
           boxSizing: "border-box",
           overflowWrap: "anywhere",
           whiteSpace: singleLine ? "nowrap" : undefined,
           textAlign: "center",
           fontFamily: style.fontFamily,
-          fontSize: style.fontSize * s,
+          fontSize,
           fontWeight: 800,
-          lineHeight: 1.2,
+          lineHeight: LINE_HEIGHT,
           textShadow: "0 0 20px rgba(0, 0, 0, 0.5)",
         }}
       >

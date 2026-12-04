@@ -215,7 +215,8 @@ export const CaptionedClip: React.FC<CaptionedClipProps> = ({
           logoPosition={logoPosition} singleLine={singleLine} />
       ) : (
         <CaptionComponent words={words} style={captionStyle} motion={captionMotion}
-          singleLine={singleLine} />
+          singleLine={singleLine} faces={faces} shotCuts={shotCuts}
+          captionPosition={captionPosition} />
       )}
       {theme && nameCard?.title && (
         <StyledNameCard

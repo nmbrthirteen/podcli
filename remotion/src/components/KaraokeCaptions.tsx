@@ -1,8 +1,11 @@
-import React from "react";
+import React, { useMemo } from "react";
 import { useCurrentFrame, useVideoConfig } from "remotion";
-import type { Word, CaptionStyle } from "../types";
-import { captionScale } from "../types";
+import type { Word, CaptionStyle, CaptionPosition } from "../types";
+import { captionScale, safeFor } from "../types";
 import { buildChunks, activeChunkAt, splitCaptionLines } from "../chunks";
+import type { FaceBand } from "../placement";
+import { wrappedRows } from "../placement";
+import { GLYPH_EM, useCaptionBottoms } from "./use-caption-bottoms";
 
 interface Props {
   words: Word[];
@@ -10,7 +13,19 @@ interface Props {
   singleLine?: boolean;
   /** Accepted for one shape across the caption components; karaoke holds still. */
   motion?: unknown;
+  /** Faces over time; the captions hold one spot per shot clear of the mouth. */
+  faces?: FaceBand[] | null;
+  /** Clip seconds where the crop jumps or the layout switches. */
+  shotCuts?: number[];
+  captionPosition?: CaptionPosition;
 }
+
+const LINE_HEIGHT = 1.25;
+const LINE_GAP = 4;
+const INSET = 60;
+
+const linesOf = (words: Word[], singleLine: boolean) =>
+  splitCaptionLines(words, Math.ceil(words.length / 2), singleLine);
 
 const KaraokeLine: React.FC<{
   words: Word[];
@@ -25,7 +40,7 @@ const KaraokeLine: React.FC<{
         fontFamily: style.fontFamily,
         fontSize: style.fontSize,
         fontWeight: 600,
-        lineHeight: 1.25,
+        lineHeight: LINE_HEIGHT,
         textShadow: "0 2px 12px rgba(0,0,0,0.9), 0 0 40px rgba(0,0,0,0.4)",
         whiteSpace: singleLine ? "nowrap" : undefined,
       }}
@@ -73,41 +88,59 @@ const KaraokeLine: React.FC<{
   );
 };
 
-export const KaraokeCaptions: React.FC<Props> = ({ words, style, singleLine = false }) => {
+export const KaraokeCaptions: React.FC<Props> = ({
+  words, style, singleLine = false, faces, shotCuts, captionPosition = "auto",
+}) => {
   const frame = useCurrentFrame();
-  const { fps, height, durationInFrames } = useVideoConfig();
+  const { fps, width, height, durationInFrames } = useVideoConfig();
   const s = captionScale(height);
   const currentTime = frame / fps;
+  const fontSize = style.fontSize * s;
 
-  const chunks = buildChunks(words, {
+  const chunks = useMemo(() => buildChunks(words, {
     perChunk: style.wordsPerChunk,
     absorbTail: 1,
     clipEnd: durationInFrames / fps,
-  });
+  }), [words, style.wordsPerChunk, durationInFrames, fps]);
+
+  // A single nowrap line is one row however long it runs.
+  const rows = useMemo(() => chunks.map((chunk) => (singleLine ? 1 : linesOf(chunk.words, false)
+    .reduce((sum, line) => sum + (line.length > 0
+      ? wrappedRows(line.map((w) => w.word), fontSize, width - 2 * INSET * s, GLYPH_EM)
+      : 0), 0))), [chunks, singleLine, fontSize, width, s]);
+
+  const bottoms = useCaptionBottoms(
+    chunks,
+    rows,
+    { lineHeight: fontSize * LINE_HEIGHT, lineGap: LINE_GAP * s },
+    {
+      faces,
+      shotCuts,
+      captionPosition,
+      defaultBottom: style.marginBottom * s,
+      ceiling: safeFor(width, height).top * s,
+    },
+  );
 
   const activeChunk = activeChunkAt(chunks, currentTime);
 
   if (!activeChunk) return null;
 
-  const [line1, line2] = splitCaptionLines(
-    activeChunk.words,
-    Math.ceil(activeChunk.words.length / 2),
-    singleLine,
-  );
+  const [line1, line2] = linesOf(activeChunk.words, singleLine);
 
-  const scaledStyle = { ...style, fontSize: style.fontSize * s };
+  const scaledStyle = { ...style, fontSize };
 
   return (
     <div
       style={{
         position: "absolute",
-        bottom: style.marginBottom * s,
-        left: 60 * s,
-        right: 60 * s,
+        bottom: bottoms?.[chunks.indexOf(activeChunk)] ?? style.marginBottom * s,
+        left: INSET * s,
+        right: INSET * s,
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
-        gap: 4 * s,
+        gap: LINE_GAP * s,
       }}
     >
       <KaraokeLine words={line1} currentTime={currentTime} style={scaledStyle} singleLine={singleLine} />

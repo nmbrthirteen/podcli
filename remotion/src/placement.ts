@@ -42,6 +42,8 @@ export interface PlacementFrame {
   lineGap: number;
   /** Clearance kept between the block and a mouth. */
   gap: number;
+  /** Height the block adds once around its lines: a box's padding, a stroke. */
+  padding?: number;
 }
 
 /** Share of a shot's samples a position has to keep the mouth clear in. */
@@ -57,7 +59,38 @@ export const HOLD = 3;
 const SAMPLE_GAP = 0.75;
 
 const blockHeight = (lines: number, frame: PlacementFrame) =>
-  lines * frame.lineHeight + Math.max(0, lines - 1) * frame.lineGap;
+  lines * frame.lineHeight + Math.max(0, lines - 1) * frame.lineGap + (frame.padding ?? 0);
+
+/**
+ * How many rows these words wrap to in a box `width` px wide.
+ *
+ * The browser wraps by word, so a short count from the total length alone
+ * would miss the row a long word pushes down. Glyph width is an average,
+ * `em` of the font size per character: close enough to tell one row from two.
+ */
+export function wrappedRows(words: string[], fontSize: number, width: number, em: number): number {
+  const fits = Math.max(1, Math.floor(width / (fontSize * em)));
+  let rows = 1;
+  let used = 0;
+
+  for (const word of words) {
+    const length = word.trim().length;
+
+    if (used > 0 && used + 1 + length <= fits) {
+      used += 1 + length;
+      continue;
+    }
+
+    // overflowWrap "anywhere" breaks a word longer than the row across rows.
+    const spill = Math.floor(Math.max(0, length - 1) / fits);
+
+    if (used > 0) rows += 1;
+    rows += spill;
+    used = length - spill * fits;
+  }
+
+  return rows;
+}
 
 /** Whether a block resting `bottom` px above the frame's foot keeps off this mouth. */
 const clearsMouth = (bottom: number, lines: number, face: FaceBand, frame: PlacementFrame) => {
