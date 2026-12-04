@@ -255,7 +255,9 @@ export function placeCaptionGroups(
   const shots = edges.slice(0, -1).map((from, k) => {
     const to = edges[k + 1];
     const seen = faces.filter((f) => f.t >= from && f.t < to).sort((a, b) => a.t - b.t);
-    const lines = Math.max(1, ...spans.flatMap((s) => (shotOf(s.start) === k ? [s.lines] : [])));
+    // A group that crosses into this shot from the one before is on screen here too.
+    const onScreen = (s: CaptionSpan) => s.start < to && (s.end != null ? s.end > from : s.start >= from);
+    const lines = Math.max(1, ...spans.flatMap((s) => (onScreen(s) ? [s.lines] : [])));
 
     return { lines, holds: seen.length === 0 ? null : holdsForShot(from, seen, lines, frame) };
   });

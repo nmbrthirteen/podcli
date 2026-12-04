@@ -65,6 +65,13 @@ describe("chooseBand", () => {
 });
 
 describe("placeCaptionGroups", () => {
+  it("uses the crossing group's height in both shots", () => {
+    const faces = [...held({ ...MEDIUM, mouth: 0.48 }, 0, 10), ...held({ ...CLOSE, lips: 0.71 }, 10, 20)];
+    const placed = placeCaptionGroups([{ start: 9, end: 11.5, lines: 2 }], faces, FRAME, [10]);
+
+    expect(placed[0]).toBeCloseTo(590);
+  });
+
   it("holds the low band through a steady medium shot", () => {
     const placed = placeCaptionGroups(groups(0, 20, 2), held(MEDIUM, 0, 20), FRAME);
 
