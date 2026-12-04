@@ -54,6 +54,9 @@ class FindPlaceholdersTests(unittest.TestCase):
     def test_markdown_link_and_plain_text_are_not_placeholders(self):
         self.assertEqual(cg.find_placeholders("See the [full episode](https://x.y). It's 50% off."), [])
 
+    def test_citations_and_bracketed_numbers_are_not_placeholders(self):
+        self.assertEqual(cg.find_placeholders("The results improved [1]. Back in [2024], [3, 4]."), [])
+
 
 class StripPlaceholdersTests(unittest.TestCase):
     def setUp(self):
@@ -77,6 +80,26 @@ class StripPlaceholdersTests(unittest.TestCase):
 
     def test_clean_text_is_unchanged(self):
         self.assertEqual(cg.strip_placeholders(CLEAN), CLEAN)
+
+    def test_a_citation_or_bracketed_year_is_kept(self):
+        text = "DESCRIPTION:\nThe results improved [1]. It started in [2024]."
+        self.assertEqual(cg.strip_placeholders(text), text)
+
+    def test_a_top_pick_for_a_removed_title_is_cleared(self):
+        text = (
+            "TITLES:\n1. Kids Starting School Now Will Retire in 2065\n"
+            "2. [Guest Name] on the 2065 Problem\nTOP PICK: 2, strongest hook."
+        )
+        self.assertEqual(cg._parse_content(cg.strip_placeholders(text))["top_pick"], "")
+
+    def test_a_top_pick_for_a_kept_title_stays(self):
+        text = (
+            "TITLES:\n1. Kids Starting School Now Will Retire in 2065\n"
+            "2. [Guest Name] on the 2065 Problem\nTOP PICK: 1, the hard number leads."
+        )
+        self.assertEqual(
+            cg._parse_content(cg.strip_placeholders(text))["top_pick"], "TOP PICK: 1, the hard number leads.",
+        )
 
 
 class GenerateClipContentPlaceholderTests(unittest.TestCase):
@@ -105,6 +128,18 @@ class GenerateClipContentPlaceholderTests(unittest.TestCase):
         self.assertEqual(generate.call_count, 2)
         self.assertEqual(cg.find_placeholders(result["raw_text"]), [])
         self.assertNotIn("Guest", result["description"])
+
+    def test_a_retry_left_empty_by_cleanup_keeps_the_cleaned_first_answer(self):
+        only_slots = "TITLES:\n1. [title]\n\nDESCRIPTION:\n[hook]"
+        result, generate = self._run(LEAKY, only_slots)
+        self.assertEqual(generate.call_count, 2)
+        self.assertEqual(result["titles"], ["1. Kids Starting School Now Will Retire in 2065"])
+        self.assertTrue(result["description"].startswith("We can't predict the world"))
+
+    def test_nothing_usable_after_cleanup_returns_none(self):
+        only_slots = "TITLES:\n1. [title]\n\nDESCRIPTION:\n[hook]"
+        result, _ = self._run(only_slots, only_slots)
+        self.assertIsNone(result)
 
     def test_clean_answer_is_not_regenerated(self):
         result, generate = self._run(CLEAN)
