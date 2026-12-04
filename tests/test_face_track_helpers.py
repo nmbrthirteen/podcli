@@ -578,3 +578,45 @@ class LookRoomKeyframesTests(unittest.TestCase):
         keys = fth.look_room_keyframes(samples, self.CROP_W, max_changes=10)
         moves = sum(1 for (_, a), (_, b) in zip(keys, keys[1:]) if a != b)
         self.assertLessEqual(moves, 10)
+
+
+class FaceBandsTests(unittest.TestCase):
+    """What the caption pass gets told about faces, per sample."""
+
+    def setUp(self):
+        from services import face_detector
+        self.bands = face_detector.face_bands
+
+    def test_bands_are_fractions_of_the_frame_height(self):
+        faces = [{"cx": 540, "cy": 1000, "fw": 600, "fh": 800, "mouth_y": 1200}]
+        [band] = self.bands([(1.5, faces)], 1920)
+        self.assertEqual(band["t"], 1.5)
+        self.assertAlmostEqual(band["top"], 600 / 1920, places=4)
+        self.assertAlmostEqual(band["bottom"], 1400 / 1920, places=4)
+        # The lip line plus the reach of the lower lip and jaw.
+        self.assertAlmostEqual(band["mouth"], (1200 + 80) / 1920, places=4)
+        self.assertGreater(band["mouth"], 1200 / 1920)
+        self.assertLess(band["mouth"], band["bottom"])
+
+    def test_samples_without_a_face_are_skipped(self):
+        self.assertEqual(self.bands([(0.0, []), (0.25, [])], 1920), [])
+
+    def test_a_small_face_behind_the_speaker_is_ignored(self):
+        speaker = {"cx": 540, "cy": 1000, "fw": 600, "fh": 800, "mouth_y": 1200}
+        audience = {"cx": 900, "cy": 1700, "fw": 120, "fh": 160, "mouth_y": 1740}
+        [band] = self.bands([(0.0, [speaker, audience])], 1920)
+        self.assertAlmostEqual(band["bottom"], 1400 / 1920, places=4)
+
+    def test_two_people_in_frame_both_count(self):
+        left = {"cx": 300, "cy": 700, "fw": 400, "fh": 500, "mouth_y": 820}
+        right = {"cx": 800, "cy": 1100, "fw": 380, "fh": 480, "mouth_y": 1220}
+        [band] = self.bands([(0.0, [left, right])], 1920)
+        self.assertAlmostEqual(band["top"], 450 / 1920, places=4)
+        self.assertAlmostEqual(band["bottom"], 1340 / 1920, places=4)
+
+    def test_clamped_to_the_frame_and_safe_without_landmarks(self):
+        faces = [{"cx": 540, "cy": 1800, "fw": 600, "fh": 800}]
+        [band] = self.bands([(0.0, faces)], 1920)
+        self.assertEqual(band["bottom"], 1.0)
+        self.assertNotIn("mouth", band)
+        self.assertEqual(self.bands([(0.0, faces)], 0), [])

@@ -11,6 +11,7 @@ import type { TopicChipProps } from "./components/TopicChip";
 import type { ProgressBarProps } from "./components/ProgressBar";
 import type { Brand } from "./components/Cards";
 import type { Card } from "./cards";
+import type { FaceBand } from "./placement";
 import dmSans400 from "@fontsource/dm-sans/files/dm-sans-latin-400-normal.woff2";
 import dmSans700 from "@fontsource/dm-sans/files/dm-sans-latin-700-normal.woff2";
 import playfair700i from "@fontsource/playfair-display/files/playfair-display-latin-700-italic.woff2";
@@ -59,6 +60,7 @@ const inputProps = getInputProps() as {
   styleName?: string;
   logoSrc?: string;
   faceY?: number | null;
+  faces?: FaceBand[] | null;
   captionPosition?: CaptionPosition;
   captionFontScale?: number;
   logoPosition?: LogoPosition;
@@ -141,6 +143,7 @@ export const RemotionRoot: React.FC = () => {
           style,
           logoSrc: inputProps.logoSrc,
           faceY: inputProps.faceY ?? null,
+          faces: inputProps.faces ?? null,
           nameCard: inputProps.nameCard ?? null,
           captionPosition,
           logoPosition: inputProps.logoPosition || "top-left",

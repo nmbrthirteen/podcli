@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo } from "react";
 import {
   useCurrentFrame,
   useVideoConfig,
@@ -6,14 +6,18 @@ import {
 } from "remotion";
 import type { Word, CaptionStyle, CaptionPosition, LogoPosition } from "../types";
 import {
-  captionScale, LOGO_CAPTION_GAP, LOGO_HEIGHT, LOGO_INSET,
+  captionScale, LOGO_CAPTION_GAP, LOGO_HEIGHT, LOGO_INSET, safeFor,
 } from "../types";
 import { buildChunks, activeChunkAt, splitCaptionLines } from "../chunks";
+import { placeCaptionGroups } from "../placement";
+import type { FaceBand } from "../placement";
 
 interface Props {
   words: Word[];
   style: CaptionStyle;
   faceY?: number | null; // normalized 0-1 (0=top, 1=bottom)
+  /** Faces over time; each caption group is placed clear of them. */
+  faces?: FaceBand[] | null;
   captionPosition?: CaptionPosition;
   /**
    * Whether a logo is on the frame, and where. The mark itself is drawn by
@@ -27,6 +31,11 @@ interface Props {
 }
 
 const MAX_CHARS_PER_CHUNK = 18;
+const LINE_HEIGHT = 1.25;
+const LINE_GAP = 8;
+const PILL_PAD = 4;
+const FACE_GAP = 24;
+const FLOOR = 80;
 
 /**
  * Active pill rendered as an absolutely positioned background behind the word.
@@ -58,10 +67,10 @@ const WordWithPill: React.FC<{
       <span
         style={{
           position: "absolute",
-          top: -4 * s,
+          top: -PILL_PAD * s,
           left: -16 * s,
           right: -16 * s,
-          bottom: -4 * s,
+          bottom: -PILL_PAD * s,
           backgroundColor: background ?? "rgba(0, 0, 0, 0.85)",
           borderRadius: 18 * s,
           boxShadow: "0 4px 20px rgba(0, 0, 0, 0.5)",
@@ -99,7 +108,7 @@ const CaptionLine: React.FC<{
         fontWeight: 400,
         color: style.color,
         textShadow: "0 0 40px rgba(0, 0, 0, 0.15), 0 0 80px rgba(0, 0, 0, 0.1), 0 0 150px rgba(0, 0, 0, 0.08)",
-        lineHeight: 1.25,
+        lineHeight: LINE_HEIGHT,
         maxWidth: "100%",
         overflowWrap: "anywhere",
         // No nowrap: MAX_CHARS_PER_CHUNK bounds character count, not rendered
@@ -134,35 +143,37 @@ export const BrandedCaptions: React.FC<Props> = ({
   words,
   style,
   faceY,
+  faces,
   captionPosition = "auto",
   hasLogo = false,
   logoPosition = "top-left",
   singleLine = false,
 }) => {
   const frame = useCurrentFrame();
-  const { fps, height, durationInFrames } = useVideoConfig();
+  const { fps, width, height, durationInFrames } = useVideoConfig();
   const s = captionScale(height);
   const currentTime = frame / fps;
   const scaledStyle = { ...style, fontSize: style.fontSize * s };
 
-  const chunks = buildChunks(words, {
+  const chunks = useMemo(() => buildChunks(words, {
     perChunk: style.wordsPerChunk,
     maxChars: MAX_CHARS_PER_CHUNK,
     splitTail: true,
     clipEnd: durationInFrames / fps,
-  });
+  }), [words, style.wordsPerChunk, durationInFrames, fps]);
 
   const activeChunk = activeChunkAt(chunks, currentTime);
 
   // Dynamic margin: if face is in the lower portion, push captions further down
   // faceY is normalized 0-1 (0=top, 1=bottom)
   // Default margin is style.marginBottom. If face center is below 0.55, reduce margin.
+  // This is the placement for a caption group no face sample covers.
   const baseMargin = style.marginBottom * s;
   let dynamicMargin = baseMargin;
 
   if (captionPosition === "auto" && faceY != null && faceY > 0.55) {
     // Face is low: push captions to the very bottom
-    dynamicMargin = Math.max(80 * s, baseMargin - Math.round((faceY - 0.55) * height * 0.6));
+    dynamicMargin = Math.max(FLOOR * s, baseMargin - Math.round((faceY - 0.55) * height * 0.6));
   } else if (captionPosition === "auto" && faceY != null && faceY < 0.35) {
     // Face is high: can bring captions up a bit
     dynamicMargin = baseMargin + 60 * s;
@@ -170,9 +181,41 @@ export const BrandedCaptions: React.FC<Props> = ({
 
   // A bottom-anchored logo spans 180-306 scaled units. Captions sitting inside
   // that band (captionPosition "lower" starts at 220) would render over it.
-  if (hasLogo && logoPosition.startsWith("bottom-")) {
-    dynamicMargin = Math.max(dynamicMargin, (LOGO_INSET + LOGO_HEIGHT + LOGO_CAPTION_GAP) * s);
+  const logoFloor = (LOGO_INSET + LOGO_HEIGHT + LOGO_CAPTION_GAP) * s;
+  const bottomLogo = hasLogo && logoPosition.startsWith("bottom-");
+  const topLogo = hasLogo && logoPosition.startsWith("top-");
+
+  if (bottomLogo) {
+    dynamicMargin = Math.max(dynamicMargin, logoFloor);
   }
+
+  const fontSize = scaledStyle.fontSize;
+
+  const placements = useMemo(() => {
+    if (captionPosition !== "auto" || !faces || faces.length === 0) return null;
+
+    return placeCaptionGroups(
+      chunks.map((chunk) => ({
+        start: chunk.start,
+        end: chunk.displayEnd,
+        lines: splitCaptionLines(chunk.words, 2, singleLine)[1].length > 0 ? 2 : 1,
+      })),
+      faces,
+      {
+        height,
+        defaultBottom: bottomLogo ? Math.max(baseMargin, logoFloor) : baseMargin,
+        floor: bottomLogo ? logoFloor : FLOOR * s,
+        ceiling: Math.max(safeFor(width, height).top * s, topLogo ? logoFloor : 0),
+        lineHeight: fontSize * LINE_HEIGHT + 2 * PILL_PAD * s,
+        lineGap: LINE_GAP * s,
+        gap: FACE_GAP * s,
+      },
+    );
+  }, [chunks, faces, captionPosition, singleLine, height, width, s, fontSize,
+    baseMargin, bottomLogo, topLogo, logoFloor]);
+
+  const placed = activeChunk && placements ? placements[chunks.indexOf(activeChunk)] : null;
+  const captionBottom = placed ?? dynamicMargin;
 
   return (
     <>
@@ -183,13 +226,13 @@ export const BrandedCaptions: React.FC<Props> = ({
           <div
             style={{
               position: "absolute",
-              bottom: dynamicMargin,
+              bottom: captionBottom,
               left: 60 * s,
               right: 60 * s,
               display: "flex",
               flexDirection: "column",
               alignItems: "center",
-              gap: 8 * s,
+              gap: LINE_GAP * s,
             }}
           >
             <CaptionLine

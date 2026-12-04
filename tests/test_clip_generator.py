@@ -267,7 +267,9 @@ class ClipGeneratorTests(unittest.TestCase):
         self.assertEqual(first, (False, None))
         self.assertEqual(second, (False, None))
         self.assertIsNone(cg._remotion_available)
-        self.assertGreaterEqual(mock_run.call_count, 4)
+        # One render per clip: the second clip was not skipped.
+        renders = [c for c in mock_run.call_args_list if "render.mjs" in " ".join(map(str, c.args[0]))]
+        self.assertEqual(len(renders), 2)
 
     def test_remotion_timeout_does_not_disable_future_clips(self):
         real_exists = os.path.exists
@@ -300,7 +302,9 @@ class ClipGeneratorTests(unittest.TestCase):
         self.assertEqual(first, (False, None))
         self.assertEqual(second, (False, None))
         self.assertIsNone(cg._remotion_available)
-        self.assertGreaterEqual(mock_run.call_count, 4)
+        # One render per clip: the second clip was not skipped.
+        renders = [c for c in mock_run.call_args_list if "render.mjs" in " ".join(map(str, c.args[0]))]
+        self.assertEqual(len(renders), 2)
         self.assertTrue(mock_killpg.called, "a timed-out render must signal its process group")
         self.assertEqual(mock_killpg.call_args_list[0].args, (4242, cg.signal.SIGTERM))
 

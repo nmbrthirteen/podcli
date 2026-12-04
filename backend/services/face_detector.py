@@ -78,7 +78,7 @@ def detect_faces(detector_tuple, frame, frame_width: int, frame_height: int) -> 
     Detect faces in a single frame using YuNet.
 
     detector_tuple: the return value of create_detector()
-    Returns list of dicts: [{cx, cy, fw, fh, confidence, yaw}, ...]
+    Returns list of dicts: [{cx, cy, fw, fh, confidence, yaw, mouth_y}, ...]
     Coordinates are in original frame space.
     """
     import cv2
@@ -101,6 +101,7 @@ def detect_faces(detector_tuple, frame, frame_width: int, frame_height: int) -> 
         conf = float(face[-1])
         # Row layout: box (4), right eye, left eye, nose, mouth corners (2 each), score.
         yaw = face_yaw(float(face[4]), float(face[6]), float(face[8]), float(face[2]))
+        mouth_y = max(float(face[11]), float(face[13])) * scale_y
 
         if w < frame_width * MIN_FACE_RATIO:
             continue
@@ -115,6 +116,7 @@ def detect_faces(detector_tuple, frame, frame_width: int, frame_height: int) -> 
             "fh": h,
             "confidence": round(conf, 3),
             "yaw": round(yaw, 3),
+            "mouth_y": int(mouth_y),
         })
 
     return results
@@ -123,3 +125,90 @@ def detect_faces(detector_tuple, frame, frame_width: int, frame_height: int) -> 
 def is_available() -> bool:
     """Check if YuNet model file exists."""
     return os.path.exists(_model_path())
+
+
+# The mouth corners sit on the lip line. The lower lip and a jaw that moves
+# while talking reach about this much of the box height further down.
+_MOUTH_REACH = 0.1
+
+
+def face_bands(detections: list, frame_height: int, min_share: float = 0.5) -> list[dict]:
+    """Where faces sit vertically, per sample, as fractions of the frame height.
+
+    detections: [(t, faces)] from detect_faces. Returns [{t, top, bottom,
+    mouth}], one per sample that saw a face, spanning every face at least
+    min_share as wide as the largest: a small face far behind the speaker
+    is not one the captions need to keep off. mouth is the lowest point a
+    mouth reaches, when the landmarks gave one.
+    """
+    bands = []
+    if frame_height <= 0:
+        return bands
+    for t, faces in detections:
+        if not faces:
+            continue
+        widest = max(f["fw"] for f in faces)
+        kept = [f for f in faces if f["fw"] >= widest * min_share]
+        top = min(f["cy"] - f["fh"] / 2 for f in kept) / frame_height
+        bottom = max(f["cy"] + f["fh"] / 2 for f in kept) / frame_height
+        band = {
+            "t": round(t, 3),
+            "top": round(max(0.0, top), 4),
+            "bottom": round(min(1.0, bottom), 4),
+        }
+        mouths = [f["mouth_y"] + f["fh"] * _MOUTH_REACH for f in kept if f.get("mouth_y") is not None]
+        if mouths:
+            band["mouth"] = round(min(1.0, max(mouths) / frame_height), 4)
+        bands.append(band)
+    return bands
+
+
+def sample_face_bands(video_path: str, step: float = 0.25, workers: int = 4) -> list[dict]:
+    """Sample a rendered clip every `step` seconds and return face_bands for it.
+
+    Frames are walked with grab() and only the sampled ones decoded in full,
+    which is cheaper than seeking: every seek re-decodes from a keyframe.
+    Each is shrunk to the detector's input size as it is read, so a minute of
+    1080x1920 holds ~170 MB instead of 1.5 GB, and detection runs on a few
+    threads, one detector each: YuNet releases the GIL and is not
+    thread-safe.
+    """
+    import cv2
+    from concurrent.futures import ThreadPoolExecutor
+
+    cap = cv2.VideoCapture(video_path)
+    try:
+        if not cap.isOpened():
+            return []
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+        probe = create_detector(width, height)
+        if probe is None:
+            return []
+        det_w, det_h = probe[1], probe[2]
+        every = max(1, round(fps * step))
+        frames = []
+        index = 0
+        while cap.grab():
+            if index % every == 0:
+                ok, frame = cap.retrieve()
+                if ok:
+                    small = cv2.resize(frame, (det_w, det_h), interpolation=cv2.INTER_AREA)
+                    frames.append((index / fps, small))
+            index += 1
+    finally:
+        cap.release()
+
+    count = max(1, min(workers, len(frames)))
+    detectors = [create_detector(det_w, det_h) for _ in range(count)]
+
+    def _stride(k: int) -> list:
+        return [
+            (i, (frames[i][0], detect_faces(detectors[k], frames[i][1], det_w, det_h)))
+            for i in range(k, len(frames), count)
+        ]
+
+    with ThreadPoolExecutor(max_workers=count) as pool:
+        found = dict(item for part in pool.map(_stride, range(count)) for item in part)
+    return face_bands([found[i] for i in range(len(frames))], det_h)

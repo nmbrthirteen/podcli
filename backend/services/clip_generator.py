@@ -846,53 +846,27 @@ def _render_with_remotion(
             adjusted["speaker"] = w["speaker"]
         adjusted_words.append(adjusted)
 
-    # Extract face Y positions so captions can avoid overlapping faces
-    # Probe video dimensions
+    # Where the faces are over time, so each caption group can sit clear of
+    # the speaker's mouth. faceY, the average face centre, stays for the
+    # parts that only need one number, such as a card's speaker band.
+    face_samples: list[dict] = []
     face_y_norm = None  # normalized 0-1 (0=top, 1=bottom)
-    cap = None
     try:
-        probe_cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0",
-                     "-show_entries", "stream=height", "-of", "csv=p=0",
-                     os.path.abspath(video_path)]
-        vid_h = int(proc_run(probe_cmd, timeout=5, check=False).stdout.strip())
-
-        # Get face center Y from the cropped video's face detection
-        # Use a quick sample at the middle of the clip
-        try:
-            import cv2
-            sys.path.insert(0, os.path.join(project_root, "backend"))
-            from services.face_detector import create_detector, detect_faces
-            cap = cv2.VideoCapture(os.path.abspath(video_path))
-            if cap.isOpened():
-                vid_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-                vid_h_actual = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                dur = cap.get(cv2.CAP_PROP_FRAME_COUNT) / (cap.get(cv2.CAP_PROP_FPS) or 30)
-                detector = create_detector(vid_w, vid_h_actual)
-                if detector:
-                    # Sample 5 frames
-                    ys = []
-                    for t in [dur * f for f in [0.1, 0.3, 0.5, 0.7, 0.9]]:
-                        cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000)
-                        ret, frame = cap.read()
-                        if ret:
-                            faces = detect_faces(detector, frame, vid_w, vid_h_actual)
-                            for f in faces:
-                                ys.append(f["cy"] / vid_h_actual)
-                    if ys:
-                        face_y_norm = sum(ys) / len(ys)
-        except Exception as exc:
-            log_warn("clip", "face-position sampling failed, captions use default placement", error=exc)
-        finally:
-            if cap is not None:
-                cap.release()
+        sys.path.insert(0, os.path.join(project_root, "backend"))
+        from services.face_detector import sample_face_bands
+        with timed("render", "caption_faces"):
+            face_samples = sample_face_bands(os.path.abspath(video_path))
+        if face_samples:
+            face_y_norm = sum((b["top"] + b["bottom"]) / 2 for b in face_samples) / len(face_samples)
     except Exception as exc:
-        log_warn("clip", "video height probe failed, captions use default placement", error=exc)
+        log_warn("clip", "face-position sampling failed, captions use default placement", error=exc)
 
     words_file = output_path + ".words.json"
     try:
         payload = {
             "words": adjusted_words,
             "faceY": face_y_norm,  # normalized face center Y (0-1), null if unknown
+            "faces": face_samples,  # [{t, top, bottom, mouth}], fractions of the frame height
         }
         with open(words_file, "w", encoding="utf-8") as f:
             json.dump(payload, f)

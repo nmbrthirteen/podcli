@@ -111,9 +111,10 @@ async function main() {
   }
 
   const wordsData = JSON.parse(fs.readFileSync(opts.words, "utf-8"));
-  // Support both old format (array) and new format ({words, faceY})
+  // Support both old format (array) and new format ({words, faceY, faces})
   const words = Array.isArray(wordsData) ? wordsData : wordsData.words || [];
   const faceY = Array.isArray(wordsData) ? null : wordsData.faceY ?? null;
+  const faces = Array.isArray(wordsData) || !Array.isArray(wordsData.faces) ? null : wordsData.faces;
   const styleName = opts.style || "branded";
   const fps = parseInt(opts.fps || "30", 10);
 
@@ -309,6 +310,7 @@ async function main() {
     styleName,
     logoSrc,
     faceY,
+    faces,
     nameCard,
     motion,
     durationInFrames,
