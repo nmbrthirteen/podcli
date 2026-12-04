@@ -119,6 +119,46 @@ class GetDimensionsTests(unittest.TestCase):
                 media_probe.get_dimensions("/fake.mp4")
 
 
+class ColorMatrixTests(unittest.TestCase):
+    def test_tagged_streams_map_to_scale_names(self):
+        self.assertEqual(media_probe.color_matrix_for("smpte170m", 720), "bt601")
+        self.assertEqual(media_probe.color_matrix_for("bt470bg", 576), "bt601")
+        self.assertEqual(media_probe.color_matrix_for("bt709", 480), "bt709")
+        self.assertEqual(media_probe.color_matrix_for("bt2020nc", 2160), "bt2020")
+
+    def test_untagged_streams_follow_their_size(self):
+        self.assertEqual(media_probe.color_matrix_for(None, 480), "bt601")
+        self.assertEqual(media_probe.color_matrix_for("unknown", 576), "bt601")
+        self.assertEqual(media_probe.color_matrix_for("", 720), "bt709")
+        self.assertEqual(media_probe.color_matrix_for(None, 1080), "bt709")
+
+    def test_unprobeable_height_assumes_hd(self):
+        self.assertEqual(media_probe.color_matrix_for(None, 0), "bt709")
+
+
+class RunFfmpegWithFallbackTests(unittest.TestCase):
+    def test_intermediate_encodes_use_the_near_lossless_flags(self):
+        from services import encoder
+        ok = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch.object(media_probe, "proc_run", return_value=ok) as run:
+            media_probe.run_ffmpeg_with_fallback(
+                ["ffmpeg", "-y", "-i", "in.mp4"], ["-an"], "out.mp4",
+                duration_s=1.0, intermediate=True,
+            )
+        cmd = run.call_args.args[0]
+        flags = encoder.intermediate_x264_flags()
+        self.assertEqual(cmd[4:4 + len(flags)], flags)
+
+    def test_delivery_encodes_use_the_detected_encoder(self):
+        ok = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch.object(media_probe, "proc_run", return_value=ok) as run, \
+                mock.patch.object(media_probe, "get_video_encode_flags", return_value=["-c:v", "x"]):
+            media_probe.run_ffmpeg_with_fallback(
+                ["ffmpeg", "-y", "-i", "in.mp4"], ["-an"], "out.mp4", duration_s=1.0,
+            )
+        self.assertEqual(run.call_args.args[0][4:6], ["-c:v", "x"])
+
+
 class VideoProcessorReExportsTests(unittest.TestCase):
     """Regression guard: video_processor must continue to expose the
     helpers under their original names so older imports and test mocks

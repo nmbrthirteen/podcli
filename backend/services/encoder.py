@@ -97,6 +97,43 @@ def _test_encoder(encoder: str) -> bool:
                 pass
 
 
+# Every reframed frame says BT.709 in all three places. Left unsaid, each file
+# inherited whatever the source carried, and an SD source tagged smpte170m
+# came out as 601 primaries over a 709 transfer: players then guess, and phones
+# and desktops guess differently. The tags go on the frames rather than on the
+# encoder because ffmpeg 7 encoders copy them from the first frame and ignore
+# -color_primaries and friends.
+BT709_FRAMES = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
+
+# The delivery ceiling for a 1080x1920 H.264 High short. Shorts, Reels and
+# TikTok re-encode everything they get, so headroom above ~12 Mbps buys
+# nothing, while a CRF with no cap spikes on grain and confetti.
+DELIVERY_MAXRATE = "12M"
+DELIVERY_BUFSIZE = "24M"
+
+# Every intermediate is re-encoded at least once more, so it is kept close
+# to lossless: each generation at a delivery quality softens the picture a
+# little more, and three of them were visibly soft.
+INTERMEDIATE_CRF = "10"
+
+
+def scale_filter(width: int, height: int, in_matrix: str = "auto", options: str = "") -> str:
+    """The scale every reframe uses: lanczos, converted to 709 and tagged so.
+
+    A 9:16 crop of a 720p source is upscaled ~2.7x, where bicubic, ffmpeg's
+    default, visibly smears edges. accurate_rnd and full_chroma_int keep the
+    chroma planes from going soft on top of that.
+
+    options: further scale options, e.g. force_original_aspect_ratio=decrease.
+    """
+    return (
+        f"scale={width}:{height}:flags=lanczos+accurate_rnd+full_chroma_int"
+        f"{':' + options if options else ''}"
+        f":in_color_matrix={in_matrix}:out_color_matrix=bt709:out_range=tv,"
+        f"{BT709_FRAMES}"
+    )
+
+
 def _get_encoder_flags(encoder: str) -> list[str]:
     """
     Get optimal FFmpeg flags for a given encoder.
@@ -112,7 +149,8 @@ def _get_encoder_flags(encoder: str) -> list[str]:
     flags = {
         "h264_videotoolbox": [
             "-c:v", "h264_videotoolbox",
-            "-b:v", "6M",              # 6 Mbps, plenty for 1080x1920 vertical
+            "-b:v", "10M",
+            "-maxrate", DELIVERY_MAXRATE, "-bufsize", DELIVERY_BUFSIZE,
             "-profile:v", "high",
             "-pix_fmt", "yuv420p",
             "-allow_sw", "1",          # Allow software fallback
@@ -121,6 +159,7 @@ def _get_encoder_flags(encoder: str) -> list[str]:
             "-c:v", "h264_nvenc",
             "-preset", "p6",           # Slower = higher quality
             "-cq", "18",               # High quality
+            "-maxrate", DELIVERY_MAXRATE, "-bufsize", DELIVERY_BUFSIZE,
             "-profile:v", "high",
             "-pix_fmt", "yuv420p",
         ],
@@ -139,11 +178,31 @@ def _get_encoder_flags(encoder: str) -> list[str]:
             "-c:v", "libx264",
             "-crf", "18",              # Near-lossless quality
             "-preset", "slow",         # Better compression at same quality
+            "-maxrate", DELIVERY_MAXRATE, "-bufsize", DELIVERY_BUFSIZE,
             "-profile:v", "high",
             "-pix_fmt", "yuv420p",
         ],
     }
     return flags.get(encoder, flags["libx264"])
+
+
+def intermediate_x264_flags() -> list[str]:
+    """Near-lossless libx264 for a file a later step re-encodes.
+
+    Software on every platform: on a 1080x1920 reframe, ultrafast at CRF 10
+    encodes as fast as VideoToolbox did at a fixed 6 Mbps and holds SSIM
+    0.996 against the unencoded crop, where VideoToolbox gave 0.994 at 6 Mbps
+    and 0.995 at -q:v 80. The files are large (~35 Mbps) and live only in the
+    clip's work dir.
+
+    """
+    return [
+        "-c:v", "libx264",
+        "-crf", INTERMEDIATE_CRF,
+        "-preset", "ultrafast",
+        "-profile:v", "high",
+        "-pix_fmt", "yuv420p",
+    ]
 
 
 def get_video_encode_flags() -> list[str]:
@@ -154,8 +213,7 @@ def get_video_encode_flags() -> list[str]:
     except Exception:
         # Absolute fallback: never let encoder detection break the pipeline
         print("Warning: encoder detection failed, using libx264", file=sys.stderr)
-        return ["-c:v", "libx264", "-crf", "18", "-preset", "slow",
-                "-profile:v", "high", "-pix_fmt", "yuv420p"]
+        return _get_encoder_flags("libx264")
 
 
 def _encoder_cache_path() -> str:
@@ -195,8 +253,7 @@ def get_encoder_info() -> dict:
         info = detect_encoders()
     except Exception:
         info = {"available": ["libx264"], "best": "libx264",
-                "best_flags": ["-c:v", "libx264", "-crf", "18", "-preset", "slow",
-                               "-profile:v", "high", "-pix_fmt", "yuv420p"],
+                "best_flags": _get_encoder_flags("libx264"),
                 "system": platform.system()}
 
     try:

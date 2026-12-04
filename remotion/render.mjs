@@ -424,7 +424,12 @@ async function main() {
         "-i", path.resolve(opts.video),
         "-i", captionOverlay,
         "-filter_complex", "[0:v][1:v]overlay=0:0:shortest=1",
-        "-c:v", "libx264", "-crf", "18", "-preset", "fast", "-pix_fmt", "yuv420p",
+        // The one delivery encode: the reframe under it is near lossless.
+        // The cap keeps CRF from spiking past what Shorts, Reels and TikTok
+        // keep anyway. Colour tags come through on the frames from the crop.
+        "-c:v", "libx264", "-crf", "18", "-preset", "fast",
+        "-maxrate", "12M", "-bufsize", "24M",
+        "-profile:v", "high", "-pix_fmt", "yuv420p",
         "-map", "0:a", "-c:a", "copy",
         path.resolve(opts.output),
       ],

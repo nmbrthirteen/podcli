@@ -853,6 +853,30 @@ class SidecarsAndCleanVariantTests(unittest.TestCase):
         clean_duration = cg._get_media_duration(clean_path)
         self.assertAlmostEqual(main_duration, clean_duration, delta=0.5)
 
+    def test_a_clip_with_no_caption_pass_still_gets_one_delivery_encode(self):
+        """The reframe is a near-lossless intermediate. With nothing drawn over
+        it, nothing re-encodes it, so it must not ship as it is."""
+        from services import clip_generator as cg
+
+        out_dir = os.path.join(self.tmpdir, "out_delivery")
+        with mock.patch.object(cg, "_encode_for_delivery", wraps=cg._encode_for_delivery) as deliver:
+            result = cg.generate_clip(
+                video_path=self.src,
+                start_second=0,
+                end_second=2.0,
+                caption_style="subtle",
+                crop_strategy="center",
+                title="delivery_test",
+                output_dir=out_dir,
+                captions=False,
+                clean_fillers=False,
+                write_clean_variant=True,
+            )
+        self.assertTrue(os.path.exists(result["output_path"]))
+        # Once, shared by the main file and the clean variant.
+        self.assertEqual(deliver.call_count, 1)
+        self.assertTrue(deliver.call_args.args[0].endswith("cropped.mp4"))
+
     def test_duration_is_content_length_not_the_file_with_intro_included(self):
         from services import clip_generator as cg
 

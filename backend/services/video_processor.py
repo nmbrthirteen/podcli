@@ -14,7 +14,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
-from services.encoder import get_video_encode_flags
+from services.encoder import get_video_encode_flags, intermediate_x264_flags, scale_filter
 from utils.proc import run as proc_run, ProcError
 from utils.log import log_event, timed
 from services import media_probe
@@ -60,6 +60,11 @@ from services.local_reframe import (
     detect_local_speaker_reframe_plan as _detect_local_speaker_reframe_plan,
 )
 import sys
+
+
+def _scale(width: int, height: int, source_path: str, options: str = "") -> str:
+    """The reframe scaler, converting from the matrix the source was encoded with."""
+    return scale_filter(width, height, media_probe.source_color_matrix(source_path), options)
 
 
 def _manual_crop_x_expr(keyframes: list, crop_w: int, width: int) -> str:
@@ -215,7 +220,7 @@ def _replace_layout_flash_frames(video_path: str, cut_times: list[float], durati
     parts.append("".join(labels) + f"concat=n={len(labels)}:v=1:a=0[v]")
     temp = video_path + ".layout-guard.mp4"
     cmd = ["ffmpeg", "-y", "-i", video_path, "-filter_complex", ";".join(parts),
-           "-map", "[v]", "-map", "0:a?", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+           "-map", "[v]", "-map", "0:a?", *intermediate_x264_flags(), "-pix_fmt", "yuv420p",
            "-c:a", "copy", "-t", f"{duration:.3f}", "-movflags", "+faststart", temp]
     result = proc_run(cmd, timeout=_FFMPEG_TIMEOUT, check=False)
     if result.returncode != 0 or not os.path.exists(temp):
@@ -285,9 +290,10 @@ def crop_to_vertical(
         crop_w = min(int(crop_h * target_ratio), width)
         crop_y = max(0, (height - crop_h) // 2)
         x_expr = _manual_crop_x_expr(crop_keyframes, crop_w, width)
-        vf = f"crop={crop_w}:{crop_h}:x='{x_expr}':y={crop_y},scale={target_w}:{target_h}"
+        vf = f"crop={crop_w}:{crop_h}:x='{x_expr}':y={crop_y},{_scale(target_w, target_h, input_path)}"
         used("manual")
         return _run_ffmpeg_with_fallback(
+            intermediate=True,
             cmd_parts_before_enc=["ffmpeg", "-y", "-i", input_path, "-vf", vf],
             cmd_parts_after_enc=["-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-movflags", "+faststart"],
             output_path=output_path,
@@ -311,9 +317,10 @@ def crop_to_vertical(
             log_event("crop", "chose=speaker-hardcut", source=f"{width}x{height}")
             crop_w = int(crop_h * target_ratio)
             crop_w = min(crop_w, width)
-            vf = f"crop={crop_w}:{crop_h}:{x_expr}:{crop_y},scale={target_w}:{target_h}"
+            vf = f"crop={crop_w}:{crop_h}:{x_expr}:{crop_y},{_scale(target_w, target_h, input_path)}"
             used("speaker-hardcut")
             return _run_ffmpeg_with_fallback(
+                intermediate=True,
                 cmd_parts_before_enc=[
                     "ffmpeg", "-y",
                     "-i", input_path,
@@ -357,13 +364,14 @@ def crop_to_vertical(
                 vf = (
                     f"crop={plan['crop_w']}:{plan['crop_h']}"
                     f":x='{plan['x_expression']}':y={crop_y},"
-                    f"scale={target_w}:{target_h}"
+                    f"{_scale(target_w, target_h, input_path)}"
                 )
                 log_event(
                     "crop", "chose=local-mouth-motion",
                     segs=len(plan["timeline"]), cuts=plan["scene_cuts"],
                 )
                 result = _run_ffmpeg_with_fallback(
+                    intermediate=True,
                     cmd_parts_before_enc=[
                         "ffmpeg", "-y",
                         "-i", input_path,
@@ -417,9 +425,10 @@ def crop_to_vertical(
                 log_event("crop", "chose=face-map", source=f"{width}x{height}")
                 crop_w = int(crop_h * target_ratio)
                 crop_w = min(crop_w, width)
-                vf = f"crop={crop_w}:{crop_h}:{x_expr}:{crop_y},scale={target_w}:{target_h}"
+                vf = f"crop={crop_w}:{crop_h}:{x_expr}:{crop_y},{_scale(target_w, target_h, input_path)}"
                 used("face")
                 return _run_ffmpeg_with_fallback(
+                    intermediate=True,
                     cmd_parts_before_enc=[
                         "ffmpeg", "-y",
                         "-i", input_path,
@@ -465,12 +474,13 @@ def crop_to_vertical(
             # Scales source to fill 9:16 height → blur → overlay sharp fit-to-width.
             vf_complex = (
                 f"split[bg][fg];"
-                f"[bg]scale=-2:{target_h},crop={target_w}:{target_h}:(iw-{target_w})/2:0,"
+                f"[bg]{_scale(-2, target_h, input_path)},crop={target_w}:{target_h}:(iw-{target_w})/2:0,"
                 f"boxblur=25:3[bbg];"
-                f"[fg]scale={target_w}:-2[sfg];"
+                f"[fg]{_scale(target_w, -2, input_path)}[sfg];"
                 f"[bbg][sfg]overlay=0:(H-h)/2[v]"
             )
             return _run_ffmpeg_with_fallback(
+                intermediate=True,
                 cmd_parts_before_enc=[
                     "ffmpeg", "-y",
                     "-i", input_path,
@@ -491,12 +501,13 @@ def crop_to_vertical(
             crop_w = width
             crop_h = int(crop_w / target_ratio)
             if crop_h > height:
-                vf = f"scale={target_w}:-2,pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black"
+                vf = f"{_scale(target_w, -2, input_path)},pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black"
             else:
                 crop_y = (height - crop_h) // 2
-                vf = f"crop={crop_w}:{crop_h}:0:{crop_y},scale={target_w}:{target_h}"
+                vf = f"crop={crop_w}:{crop_h}:0:{crop_y},{_scale(target_w, target_h, input_path)}"
 
     return _run_ffmpeg_with_fallback(
+        intermediate=True,
         cmd_parts_before_enc=[
             "ffmpeg", "-y",
             "-i", input_path,
@@ -526,10 +537,11 @@ def fit_to_frame(
     target_w, target_h = target_dims
     log_event("crop", "chose=fit-letterbox", target=f"{target_w}x{target_h}")
     vf = (
-        f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
+        f"{_scale(target_w, target_h, input_path, 'force_original_aspect_ratio=decrease')},"
         f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1"
     )
     return _run_ffmpeg_with_fallback(
+        intermediate=True,
         cmd_parts_before_enc=["ffmpeg", "-y", "-i", input_path, "-vf", vf],
         cmd_parts_after_enc=[
             "-c:a", "aac",
@@ -1679,8 +1691,9 @@ def _track_and_crop_inner(
             if len(runs) <= 1:
                 # Single layout: static crop, no transitions needed
                 crop_x = _crop_for(runs[0][2]) if runs else max(0, (width - crop_w) // 2)
-                vf = f"crop={crop_w}:{crop_h}:{crop_x}:{crop_y},scale={target_w}:{target_h}"
+                vf = f"crop={crop_w}:{crop_h}:{crop_x}:{crop_y},{_scale(target_w, target_h, input_path)}"
                 return _run_ffmpeg_with_fallback(
+                    intermediate=True,
                     cmd_parts_before_enc=["ffmpeg", "-y", "-i", input_path, "-vf", vf],
                     cmd_parts_after_enc=[
                         "-c:a", "aac", "-b:a", "192k", "-ar", "44100",
@@ -1717,11 +1730,12 @@ def _track_and_crop_inner(
                 x_expr = (_build_cam_expr(keys, duration, False)
                           or _run_step_crop_x_expr(snapped, _crop_for))
                 vf = (f"crop={crop_w}:{crop_h}:x='{x_expr}':y={crop_y},"
-                      f"scale={target_w}:{target_h}")
+                      f"{_scale(target_w, target_h, input_path)}")
                 log_event("crop", "chose=mixed-step-cuts", runs=len(runs),
                           widest=int(widest), reach=int(reach),
                           cuts=len(cuts), snapped=moved)
                 stepped = _run_ffmpeg_with_fallback(
+                    intermediate=True,
                     cmd_parts_before_enc=["ffmpeg", "-y", "-i", input_path, "-vf", vf],
                     cmd_parts_after_enc=[
                         "-c:a", "aac", "-b:a", "192k", "-ar", "44100",
@@ -1789,14 +1803,14 @@ def _track_and_crop_inner(
                         continue
 
                     part_path = os.path.join(work_dir, f"_mixed_part_{ri}.mp4")
-                    seg_vf = f"crop={crop_w}:{crop_h}:{r_crop_x}:{crop_y},scale={target_w}:{target_h}"
+                    seg_vf = f"crop={crop_w}:{crop_h}:{r_crop_x}:{crop_y},{_scale(target_w, target_h, input_path)}"
                     cmd = [
                         "ffmpeg", "-y",
                         "-ss", str(seg_start), "-t", str(seg_end - seg_start),
                         "-i", input_path,
                         "-vf", seg_vf,
                         "-an",
-                        "-c:v", "libx264", "-crf", "18", "-preset", "veryfast",
+                        *intermediate_x264_flags(),
                         "-pix_fmt", "yuv420p",
                         "-avoid_negative_ts", "make_zero",
                         part_path,
@@ -1861,7 +1875,7 @@ def _track_and_crop_inner(
                     if _has_audio_stream(input_path):
                         cmd += ["-map", f"{source_index}:a", "-c:a", "aac", "-b:a", "192k"]
                     cmd += [
-                        "-c:v", "libx264", "-crf", "18", "-preset", "veryfast",
+                        *intermediate_x264_flags(),
                         # xfade answers format negotiation with yuv444p even
                         # when both of its inputs are yuv420p, and nothing here
                         # asked for a format, so this wrote High 4:4:4
@@ -1904,8 +1918,8 @@ def _track_and_crop_inner(
                         "-ss", str(seg_start), "-t", str(seg_end - seg_start),
                         "-i", input_path,
                         "-vf", (f"crop={crop_w}:{crop_h}:{_crop_for(r_cx)}:{crop_y},"
-                                f"scale={target_w}:{target_h}"),
-                        "-c:v", "libx264", "-crf", "18", "-preset", "veryfast",
+                                f"{_scale(target_w, target_h, input_path)}"),
+                        *intermediate_x264_flags(),
                         "-pix_fmt", "yuv420p",
                         "-c:a", "aac", "-b:a", "192k", "-ar", "44100",
                         "-avoid_negative_ts", "make_zero",
@@ -1937,9 +1951,10 @@ def _track_and_crop_inner(
                 # most faces in frame rather than the longest one.
                 best_run = max(runs, key=lambda r: r[1] - r[0])
                 crop_x = _crop_for(best_run[2])
-                vf = f"crop={crop_w}:{crop_h}:{crop_x}:{crop_y},scale={target_w}:{target_h}"
+                vf = f"crop={crop_w}:{crop_h}:{crop_x}:{crop_y},{_scale(target_w, target_h, input_path)}"
                 log_event("crop", "fallback", reason="mixed_join_failed", to="static")
                 return _run_ffmpeg_with_fallback(
+                    intermediate=True,
                     cmd_parts_before_enc=["ffmpeg", "-y", "-i", input_path, "-vf", vf],
                     cmd_parts_after_enc=["-c:a", "aac", "-b:a", "192k", "-ar", "44100",
                                          "-movflags", "+faststart"],
@@ -2124,9 +2139,9 @@ def _track_and_crop_inner(
     # ── Build FFmpeg filter ──────────────────────────────────────
     if not keyframes_x:
         crop_x = max(0, (width - crop_w) // 2)
-        vf = f"crop={crop_w}:{crop_h}:{crop_x}:{crop_y},scale={target_w}:{target_h}"
+        vf = f"crop={crop_w}:{crop_h}:{crop_x}:{crop_y},{_scale(target_w, target_h, input_path)}"
     elif len(keyframes_x) == 1:
-        vf = f"crop={crop_w}:{crop_h}:{keyframes_x[0][1]}:{crop_y},scale={target_w}:{target_h}"
+        vf = f"crop={crop_w}:{crop_h}:{keyframes_x[0][1]}:{crop_y},{_scale(target_w, target_h, input_path)}"
     else:
         # Simplify keyframes to reduce expression complexity
         keyframes_x = _simplify_keyframes(keyframes_x)
@@ -2153,11 +2168,12 @@ def _track_and_crop_inner(
         if x_expr is None:
             xs = [x for _, x in keyframes_x]
             med_x = sorted(xs)[len(xs) // 2]
-            vf = f"crop={crop_w}:{crop_h}:{med_x}:{crop_y}{blur_filter},scale={target_w}:{target_h}{zoom_filter}"
+            vf = f"crop={crop_w}:{crop_h}:{med_x}:{crop_y}{blur_filter},{_scale(target_w, target_h, input_path)}{zoom_filter}"
         else:
-            vf = f"crop={crop_w}:{crop_h}:{x_expr}:{crop_y}{blur_filter},scale={target_w}:{target_h}{zoom_filter}"
+            vf = f"crop={crop_w}:{crop_h}:{x_expr}:{crop_y}{blur_filter},{_scale(target_w, target_h, input_path)}{zoom_filter}"
 
     return _run_ffmpeg_with_fallback(
+        intermediate=True,
         cmd_parts_before_enc=["ffmpeg", "-y", "-i", input_path, "-vf", vf],
         cmd_parts_after_enc=[
             "-c:a", "aac", "-b:a", "192k", "-ar", "44100",
@@ -2309,12 +2325,13 @@ def _crop_split_screen(
         if len(speakers) < 2:
             # Single speaker: if mixed layout, prefer fullscreen crop; else use best half
             if is_mixed and single_faces:
-                vf = f"crop={single_w}:{single_h}:{single_crop_x}:{single_crop_y},scale={target_w}:{target_h}"
+                vf = f"crop={single_w}:{single_h}:{single_crop_x}:{single_crop_y},{_scale(target_w, target_h, input_path)}"
             elif len(left_faces) >= len(right_faces):
-                vf = f"crop={left_w}:{left_h}:{left_crop_x}:{left_crop_y},scale={target_w}:{target_h}"
+                vf = f"crop={left_w}:{left_h}:{left_crop_x}:{left_crop_y},{_scale(target_w, target_h, input_path)}"
             else:
-                vf = f"crop={right_w}:{right_h}:{right_crop_x}:{right_crop_y},scale={target_w}:{target_h}"
+                vf = f"crop={right_w}:{right_h}:{right_crop_x}:{right_crop_y},{_scale(target_w, target_h, input_path)}"
             return _run_ffmpeg_with_fallback(
+                intermediate=True,
                 cmd_parts_before_enc=["ffmpeg", "-y", "-i", input_path, "-vf", vf],
                 cmd_parts_after_enc=["-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-movflags", "+faststart"],
                 output_path=output_path, label="crop_split",
@@ -2413,7 +2430,7 @@ def _crop_split_screen(
                     cw, ch, cx, cy = single_w, single_h, single_crop_x, single_crop_y
 
                 part_path = os.path.join(work_dir, f"_speaker_part_{i}.mp4")
-                vf = f"crop={cw}:{ch}:{cx}:{cy},scale={target_w}:{target_h}"
+                vf = f"crop={cw}:{ch}:{cx}:{cy},{_scale(target_w, target_h, input_path)}"
 
                 seg_duration = end_t - start_t
 
@@ -2422,7 +2439,7 @@ def _crop_split_screen(
                     "-ss", str(start_t), "-t", str(seg_duration),
                     "-i", input_path,
                     "-vf", vf,
-                    "-c:v", "libx264", "-crf", "18", "-preset", "veryfast",
+                    *intermediate_x264_flags(),
                     "-pix_fmt", "yuv420p",
                     "-c:a", "aac", "-b:a", "192k",
                     "-avoid_negative_ts", "make_zero",
@@ -3163,7 +3180,7 @@ def scale_to_frame(input_path: str, output_path: str, width: int, height: int) -
         cmd_parts_before_enc=[
             "ffmpeg", "-y",
             "-i", input_path,
-            "-vf", f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+            "-vf", f"{_scale(width, height, input_path, 'force_original_aspect_ratio=decrease')},"
                    f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black",
         ],
         cmd_parts_after_enc=[
@@ -3203,7 +3220,7 @@ def concat_outro(
         cmd_parts_before_enc=[
             "ffmpeg", "-y",
             "-i", outro_path,
-            "-vf", f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+            "-vf", f"{_scale(width, height, outro_path, 'force_original_aspect_ratio=decrease')},"
                    f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black",
         ],
         cmd_parts_after_enc=[
@@ -3364,7 +3381,7 @@ def concat_outro(
         cmd_parts_before_enc=[
             "ffmpeg", "-y",
             "-i", input_path,
-            "-vf", f"scale={width}:{height}",
+            "-vf", _scale(width, height, input_path),
         ],
         cmd_parts_after_enc=[
             "-c:a", "aac", "-b:a", "192k", "-ar", "44100",

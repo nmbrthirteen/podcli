@@ -23,6 +23,7 @@ from config.paths import paths
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from services.caption_renderer import render_captions
+from services.encoder import DELIVERY_BUFSIZE, DELIVERY_MAXRATE
 from services.video_processor import (
     cut_segment,
     cut_multi_segment,
@@ -43,7 +44,12 @@ from services.opening_hook import (
 )
 from config.caption_styles import get_style
 from services.formats import get_format
-from services.media_probe import align_av_duration, ffmpeg_timeout, remotion_timeout
+from services.media_probe import (
+    align_av_duration,
+    ffmpeg_timeout,
+    remotion_timeout,
+    run_ffmpeg_with_fallback,
+)
 
 _FILLER_WORDS = frozenset([
     "um", "uh", "uhh", "uhm", "umm", "hmm", "hm", "mhm",
@@ -328,6 +334,7 @@ def _apply_local_transition_smoothing(
         "-i", input_path,
         "-vf", vf,
         "-c:v", "libx264", "-crf", "18", "-preset", "medium",
+        "-maxrate", DELIVERY_MAXRATE, "-bufsize", DELIVERY_BUFSIZE,
         "-pix_fmt", "yuv420p",
         "-c:a", "copy",
         "-movflags", "+faststart",
@@ -721,6 +728,20 @@ REMOTION_REFERENCE_HEIGHT = 1920
 REMOTION_LOGO_HEIGHT = 126
 REMOTION_LOGO_INSET = 180
 REMOTION_LOGO_EDGE = 108
+
+
+def _encode_for_delivery(input_path: str, output_path: str) -> str:
+    """Re-encode a near-lossless reframe at delivery quality, audio untouched.
+
+    Only for a clip with no caption pass after the reframe: that pass is
+    otherwise the one delivery encode.
+    """
+    return run_ffmpeg_with_fallback(
+        cmd_parts_before_enc=["ffmpeg", "-y", "-i", input_path],
+        cmd_parts_after_enc=["-c:a", "copy", "-movflags", "+faststart"],
+        output_path=output_path,
+        label="deliver",
+    )
 
 
 def _kept_caption_overlay_path(output_path: str) -> str:
@@ -1521,6 +1542,12 @@ def generate_clip(
         if progress_callback:
             progress_callback(70, f"Balancing audio levels (4/{total_steps})")
 
+        delivered_crop_path = None
+        if captioned_path == cropped_path:
+            delivered_crop_path = os.path.join(work_dir, "delivered.mp4")
+            _encode_for_delivery(cropped_path, delivered_crop_path)
+            captioned_path = delivered_crop_path
+
         normalized_path = os.path.join(work_dir, "normalized.mp4")
         normalize_audio(captioned_path, normalized_path)
 
@@ -1663,8 +1690,11 @@ def generate_clip(
         if os.path.exists(stale_clean_path):
             os.remove(stale_clean_path)
         if write_clean_variant and os.path.exists(cropped_path):
+            if delivered_crop_path is None:
+                delivered_crop_path = os.path.join(work_dir, "delivered.mp4")
+                _encode_for_delivery(cropped_path, delivered_crop_path)
             clean_normalized_path = os.path.join(work_dir, "clean_normalized.mp4")
-            normalize_audio(cropped_path, clean_normalized_path)
+            normalize_audio(delivered_crop_path, clean_normalized_path)
             clean_video_path = clean_normalized_path
 
             if intro_path and os.path.exists(intro_path):

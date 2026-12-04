@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 
+from services.encoder import intermediate_x264_flags
 from services.media_probe import FFMPEG_TIMEOUT, ffmpeg_timeout, get_media_duration_seconds
 from utils.proc import run as proc_run
 
@@ -25,10 +26,10 @@ def cut_segment(
     Stream copy is not an option here: with `-c copy` ffmpeg can only start at
     the keyframe at-or-before the cut point, so any boundary off the GOP grid
     silently emits up to a full GOP of earlier content while the duration still
-    checks out, which offsets every burned-in caption. CRF 16 keeps this
-    intermediate visually lossless through the later crop/caption/audio
-    re-encodes. veryfast cuts about half the time of fast at the same CRF
-    (SSIM within 0.001 on a 1080p podcast cut), and the file is smaller.
+    checks out, which offsets every burned-in caption. The cut is re-encoded
+    by the reframe and again by the caption pass, so it is kept near lossless
+    (see intermediate_x264_flags). veryfast cuts about half the time of fast
+    at the same CRF (SSIM within 0.001 on a 1080p podcast cut).
     """
     duration = end_second - start_second
 
@@ -37,8 +38,7 @@ def cut_segment(
         "-ss", str(start_second),
         "-i", input_path,
         "-t", str(duration),
-        "-c:v", "libx264", "-crf", "16", "-preset", "veryfast", "-profile:v", "high",
-        "-pix_fmt", "yuv420p",
+        *intermediate_x264_flags(),
         "-c:a", "aac", "-b:a", "192k",
         "-avoid_negative_ts", "make_zero",
         output_path,

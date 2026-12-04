@@ -53,6 +53,88 @@ class GetEncoderFlagsTests(unittest.TestCase):
             self.assertTrue(flags[1].startswith("h264") or flags[1] == "libx264")
 
 
+class DeliveryFlagsTests(unittest.TestCase):
+    def _value(self, flags, key):
+        return flags[flags.index(key) + 1]
+
+    def test_libx264_delivery_is_crf_with_a_bitrate_cap(self):
+        flags = encoder._get_encoder_flags("libx264")
+        self.assertEqual(self._value(flags, "-crf"), "18")
+        self.assertEqual(self._value(flags, "-maxrate"), "12M")
+        self.assertEqual(self._value(flags, "-bufsize"), "24M")
+        self.assertEqual(self._value(flags, "-profile:v"), "high")
+        self.assertEqual(self._value(flags, "-pix_fmt"), "yuv420p")
+
+    def test_videotoolbox_delivery_is_no_longer_a_fixed_6m(self):
+        flags = encoder._get_encoder_flags("h264_videotoolbox")
+        self.assertEqual(self._value(flags, "-b:v"), "10M")
+        self.assertEqual(self._value(flags, "-maxrate"), "12M")
+
+    def test_encoder_flags_leave_colour_tags_to_the_frames(self):
+        # ffmpeg 7 encoders take the tags from the first frame and ignore
+        # these options, so stating them here would be a claim, not a fact.
+        for name in ["h264_videotoolbox", "h264_nvenc", "libx264"]:
+            flags = encoder._get_encoder_flags(name)
+            for key in ("-color_primaries", "-color_trc", "-colorspace"):
+                self.assertNotIn(key, flags)
+
+
+class IntermediateFlagsTests(unittest.TestCase):
+    def test_near_lossless_software_on_every_platform(self):
+        flags = encoder.intermediate_x264_flags()
+        self.assertEqual(flags[:2], ["-c:v", "libx264"])
+        self.assertEqual(flags[flags.index("-crf") + 1], encoder.INTERMEDIATE_CRF)
+        self.assertLessEqual(int(encoder.INTERMEDIATE_CRF), 12)
+        self.assertIn("yuv420p", flags)
+        self.assertNotIn("-maxrate", flags)
+
+    def test_intermediate_is_finer_than_delivery(self):
+        delivery = encoder._get_encoder_flags("libx264")
+        crf = int(delivery[delivery.index("-crf") + 1])
+        self.assertLess(int(encoder.INTERMEDIATE_CRF), crf)
+
+
+class ScaleFilterTests(unittest.TestCase):
+    def test_lanczos_never_the_bicubic_default(self):
+        vf = encoder.scale_filter(1080, 1920)
+        self.assertTrue(vf.startswith("scale=1080:1920:flags=lanczos"))
+        self.assertIn("accurate_rnd", vf)
+        self.assertIn("full_chroma_int", vf)
+        self.assertNotIn("bicubic", vf)
+
+    def test_converts_the_source_matrix_to_bt709(self):
+        vf = encoder.scale_filter(1080, 1920, "bt601")
+        self.assertIn("in_color_matrix=bt601", vf)
+        self.assertIn("out_color_matrix=bt709", vf)
+        self.assertIn("out_range=tv", vf)
+
+    def test_frames_are_tagged_bt709_in_all_three_places(self):
+        tags = encoder.scale_filter(1080, 1920).split(",")[-1]
+        self.assertTrue(tags.startswith("setparams="))
+        for field in ("color_primaries=bt709", "color_trc=bt709", "colorspace=bt709", "range=tv"):
+            self.assertIn(field, tags)
+
+    def test_options_stay_inside_the_scale(self):
+        vf = encoder.scale_filter(1080, 1920, "bt709", "force_original_aspect_ratio=decrease")
+        scale, tags = vf.split(",")
+        self.assertIn(":force_original_aspect_ratio=decrease:", scale)
+        self.assertTrue(tags.startswith("setparams="))
+
+    def test_ffmpeg_accepts_the_filter(self):
+        import shutil
+        import subprocess
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            self.skipTest("ffmpeg not on PATH")
+        vf = "crop=405:720:0:0," + encoder.scale_filter(1080, 1920, "bt601")
+        result = subprocess.run(
+            [ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=960x720:d=0.1",
+             "-vf", vf, "-f", "null", "-"],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class GetVideoEncodeFlagsTests(unittest.TestCase):
     def test_uses_detect_encoders_best_flags(self):
         fake_flags = ["-c:v", "h264_videotoolbox", "-b:v", "6M"]
@@ -67,6 +149,7 @@ class GetVideoEncodeFlagsTests(unittest.TestCase):
             # Absolute fallback: must always return something usable
             self.assertIn("libx264", flags)
             self.assertIn("-crf", flags)
+            self.assertIn("-maxrate", flags)
 
 
 class GetEncoderInfoTests(unittest.TestCase):
