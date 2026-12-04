@@ -14,7 +14,18 @@ import sys
 import tempfile
 from typing import Optional
 
-_SPECIAL = re.compile(r"^\[.*\]$")  # [_BEG_], [_TT_...], etc.
+from services.non_speech import split_non_speech
+
+# Decoder control tokens ([_BEG_], [_TT_...]). Bracketed speech tags like
+# "[Laughter]" are real output and go through split_non_speech instead.
+_SPECIAL = re.compile(r"^\[_.*\]$")
+
+# Floor for a word's length when its token offsets give none.
+_MIN_WORD_SECONDS = 0.08
+
+# t_dtw trails the audio: on a talk with 122 words after a pause, DTW starts
+# came a median 0.13 s (p25 0.09 s) after the voiced onset.
+_DTW_LAG_SECONDS = 0.1
 
 # whisper.cpp's WHISPER_AHEADS_* presets. The alignment heads are per-architecture:
 # passing a preset whose layer/head indices exceed the loaded model's dimensions
@@ -61,15 +72,22 @@ def _heal_utf8(text: str) -> str:
     return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
-def _tokens_to_words(tokens: list[dict]) -> list[dict]:
-    """Merge whisper.cpp subword tokens into words with start/end seconds."""
+def _merge_tokens(tokens: list[dict]) -> list[dict]:
+    """Merge whisper.cpp subword tokens into words.
+
+    start/end come from the token offsets. dtw_start/dtw_last carry the t_dtw
+    of the word's first and last token in seconds, or None when absent.
+    """
     words: list[dict] = []
     cur_text = ""
     cur_start: Optional[float] = None
     cur_end: Optional[float] = None
+    dtw_start: Optional[float] = None
+    dtw_last: Optional[float] = None
+    first_token = True
 
     def flush():
-        nonlocal cur_text, cur_start, cur_end
+        nonlocal cur_text, cur_start, cur_end, dtw_start, dtw_last, first_token
         text = _heal_utf8(cur_text.strip().lstrip("▁").strip())
         if text and cur_start is not None:
             words.append({
@@ -77,8 +95,11 @@ def _tokens_to_words(tokens: list[dict]) -> list[dict]:
                 "start": round(cur_start / 1000.0, 3),
                 "end": round(cur_end / 1000.0, 3),
                 "speaker": None,
+                "dtw_start": dtw_start,
+                "dtw_last": dtw_last,
             })
-        cur_text, cur_start, cur_end = "", None, None
+        cur_text, cur_start, cur_end, dtw_start, dtw_last = "", None, None, None, None
+        first_token = True
 
     for tok in tokens:
         raw = tok.get("text", "")
@@ -94,8 +115,92 @@ def _tokens_to_words(tokens: list[dict]) -> list[dict]:
         cur_text += raw
         if t1 is not None:
             cur_end = t1
+        # t_dtw is in 10 ms units; -1 marks a token the alignment skipped.
+        t_dtw = tok.get("t_dtw")
+        dtw = round(t_dtw / 100.0, 3) if isinstance(t_dtw, (int, float)) and t_dtw >= 0 else None
+        if first_token:
+            dtw_start = dtw
+            first_token = False
+        dtw_last = dtw if dtw is not None else dtw_last
     flush()
     return words
+
+
+def _without_dtw(word: dict) -> dict:
+    return {k: v for k, v in word.items() if k not in ("dtw_start", "dtw_last")}
+
+
+def _tokens_to_words(tokens: list[dict]) -> list[dict]:
+    """Merge whisper.cpp subword tokens into words timed by token offsets."""
+    return [_without_dtw(w) for w in _merge_tokens(tokens)]
+
+
+def _dtw_timed_words(words: list[dict]) -> Optional[list[dict]]:
+    """Retime words from whisper.cpp's DTW alignment, or None without it.
+
+    t_dtw marks where each token starts. Offsets drift by seconds on some
+    segments and overlap, which collapsed many words to a 50 ms flash. A word
+    ends where the next one starts, capped at its own spoken length so a word
+    before a pause does not run into the silence.
+    """
+    if not words or any(w.get("dtw_start") is None for w in words):
+        return None
+
+    def onset(seconds: float) -> float:
+        return max(0.0, seconds - _DTW_LAG_SECONDS)
+
+    out: list[dict] = []
+    prev_start = 0.0
+    for i, w in enumerate(words):
+        start = max(onset(w["dtw_start"]), prev_start)
+        last_token = onset(w["dtw_last"]) if w.get("dtw_last") is not None else start
+        spoken = max(
+            w["end"] - w["start"],
+            last_token - start + _MIN_WORD_SECONDS,
+            _MIN_WORD_SECONDS,
+        )
+        end = start + spoken
+        if i + 1 < len(words):
+            end = min(end, max(onset(words[i + 1]["dtw_start"]), start))
+        out.append({**_without_dtw(w), "start": start, "end": end})
+        prev_start = start
+    _widen_short_words(out)
+    return [{**w, "start": round(w["start"], 3), "end": round(w["end"], 3)} for w in out]
+
+
+def _widen_short_words(words: list[dict]) -> None:
+    """Give a word under the floor time from a longer neighbour.
+
+    DTW steps in 20 ms frames, so a short function word often lands on two or
+    three of them and its caption highlight flashes. Moving a shared boundary
+    by a frame or two stays inside that error.
+    """
+    for i, w in enumerate(words):
+        need = _MIN_WORD_SECONDS - (w["end"] - w["start"])
+        if need <= 0:
+            continue
+        if i + 1 < len(words) and words[i + 1]["start"] - w["end"] < 1e-6:
+            nxt = words[i + 1]
+            give = min(need, max(0.0, (nxt["end"] - nxt["start"]) - _MIN_WORD_SECONDS))
+            w["end"] += give
+            nxt["start"] += give
+            need -= give
+        if need > 0 and i > 0 and w["start"] - words[i - 1]["end"] < 1e-6:
+            prev = words[i - 1]
+            give = min(need, max(0.0, (prev["end"] - prev["start"]) - _MIN_WORD_SECONDS))
+            prev["end"] -= give
+            w["start"] -= give
+
+
+def _assemble_words(transcription: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Words for the whole transcript, plus the non-speech tags pulled out of
+    them. Tags keep their offset timing: DTW does not align non-speech."""
+    merged: list[dict] = []
+    for seg in transcription:
+        merged.extend(_merge_tokens(seg.get("tokens", [])))
+    speech, non_speech = split_non_speech(merged)
+    words = _dtw_timed_words(speech) or [_without_dtw(w) for w in speech]
+    return words, non_speech
 
 
 def _frame_rms(samples, hop: int, frame: int, nf: int):
@@ -236,7 +341,7 @@ def transcribe_file(
         data = _load_whisper_json(out_base + ".json")
 
         transcription = data.get("transcription", [])
-        segments, words = [], []
+        segments = []
         for i, seg in enumerate(transcription):
             off = seg.get("offsets") or {}
             segments.append({
@@ -246,7 +351,7 @@ def transcribe_file(
                 "text": _heal_utf8((seg.get("text") or "").strip()),
                 "speaker": None,
             })
-            words.extend(_tokens_to_words(seg.get("tokens", [])))
+        words, non_speech = _assemble_words(transcription)
 
         if os.environ.get("PODCLI_WHISPERCPP_NO_SNAP", "").strip().lower() not in ("1", "true", "yes", "on"):
             words = _snap_words_to_voiced(words, wav)
@@ -255,6 +360,7 @@ def transcribe_file(
             "transcript": " ".join(s["text"] for s in segments).strip(),
             "segments": segments,
             "words": words,
+            "non_speech": non_speech,
             "duration": segments[-1]["end"] if segments else 0.0,
             # whisper-cli reports the language it actually detected under
             # "result"; "params" only echoes back what we passed in ("auto"
