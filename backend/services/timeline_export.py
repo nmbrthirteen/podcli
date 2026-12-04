@@ -202,17 +202,20 @@ def build_sequence(recipe: dict, clip: Path, *, words: list, face_map: Optional[
         "captions": len(captions),
         "reframe": reframe_kind,
     }
+    warnings = []
     drift = abs(seq.frames - out["duration_frames"]) / fps
     if drift >= 0.5:
-        info["warning"] = (
+        warnings.append(
             f"the timeline runs {seq.frames / fps:.2f}s and the rendered clip {out['duration_frames'] / fps:.2f}s; "
             "the render may have used settings this recipe does not record"
         )
-    elif overlaps is None and fade > 0 and (intro or outro):
-        info["warning"] = (
+    if overlaps is None and fade > 0 and (intro or outro):
+        warnings.append(
             "this clip was rendered before podcli recorded bookend overlaps, so the intro and outro "
             "assume the full fade; re-render the clip for an exact timeline"
         )
+    if warnings:
+        info["warning"] = ". ".join(warnings)
     return seq, info
 
 

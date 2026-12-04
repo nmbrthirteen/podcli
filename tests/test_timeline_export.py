@@ -347,6 +347,16 @@ def test_an_older_recipe_with_a_fade_warns_the_bookends_are_approximate(tmp_path
     assert "rendered before podcli recorded bookend overlaps" in info["warning"]
 
 
+def test_an_older_hard_cut_render_gets_both_warnings(tmp_path, monkeypatch):
+    # Both crossfades failed: 2s + 10s rendered as 12s, the guess says 11.5s.
+    _, info = _bookend_render(
+        tmp_path, monkeypatch, rendered_frames=360, srt="",
+        intro_path="intro.mp4", bookend_fade=0.5, overlaps=None,
+    )
+    assert "the rendered clip 12.00s" in info["warning"]
+    assert "rendered before podcli recorded bookend overlaps" in info["warning"]
+
+
 def test_half_a_second_of_drift_warns(tmp_path, monkeypatch):
     _, info = _bookend_render(tmp_path, monkeypatch, rendered_frames=315, srt="")
     assert "the rendered clip 10.50s" in info["warning"]
