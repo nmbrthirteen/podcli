@@ -428,10 +428,14 @@ def look_room_keyframes(
     ramp: float = 0.6,
     hysteresis_ratio: float = 0.06,
     max_changes: int = 30,
+    cuts: tuple = (),
 ) -> list:
     """Turn per-frame offsets into a calm path: [(t, offset_px), ...].
 
     samples: [(t, offset_px or None)], None where no face was seen.
+    cuts: times the camera jumps to another shot. Each shot gets its own
+    path, and the offset steps with the picture at the cut: smoothed across
+    one, a +120 to -120 change became a 240px pan before the cut.
 
     Landmarks wobble frame to frame, and a crop that chased them would
     shimmer. So the offsets are median-filtered over `window` seconds to drop
@@ -441,9 +445,40 @@ def look_room_keyframes(
     the hysteresis from where it sits, and each move is a `ramp` second
     glide. Returns [] when there is nothing to shift.
     """
-    seen = [(t, off) for t, off in samples if off is not None]
-    if not seen:
+    if not any(off is not None for _, off in samples):
         return []
+
+    bounds = [0.0] + sorted(c for c in cuts if c > 0.0) + [float("inf")]
+    keys: list = []
+    for shot_start, shot_end in zip(bounds, bounds[1:]):
+        seen = [(t, off) for t, off in samples
+                if off is not None and shot_start <= t < shot_end]
+        shot = _shot_look_room(seen, shot_start, shot_end, crop_w, window, ramp,
+                               hysteresis_ratio, max_changes)
+        if keys and shot[0][1] != keys[-1][1]:
+            hold_until = round(shot_start - 0.001, 3)
+            if hold_until > keys[-1][0]:
+                keys.append((hold_until, keys[-1][1]))
+        keys.extend(shot)
+
+    if all(off == 0 for _, off in keys):
+        return []
+    return keys
+
+
+def _shot_look_room(
+    seen: list,
+    shot_start: float,
+    shot_end: float,
+    crop_w: int,
+    window: float,
+    ramp: float,
+    hysteresis_ratio: float,
+    max_changes: int,
+) -> list:
+    """look_room_keyframes for one shot: keys from shot_start, none past shot_end."""
+    if not seen:
+        return [(shot_start, 0)]
 
     from statistics import fmean, median
 
@@ -464,8 +499,8 @@ def look_room_keyframes(
     hysteresis = hysteresis_ratio * crop_w
     while True:
         level = round(smoothed[0][1])
-        keys = [(0.0, level)]
-        busy_until = 0.0
+        keys = [(shot_start, level)]
+        busy_until = shot_start
         changes = 0
         for i, (t, value) in enumerate(smoothed[1:], start=1):
             if t < busy_until or abs(value - level) < hysteresis:
@@ -483,13 +518,11 @@ def look_room_keyframes(
             if start > keys[-1][0]:
                 keys.append((start, level))
             level = settled
-            keys.append((round(start + ramp, 3), level))
-            busy_until = start + ramp
+            end = round(min(start + ramp, shot_end), 3)
+            keys.append((end, level))
+            busy_until = end
             changes += 1
         if changes <= max_changes:
             break
         hysteresis *= 1.5
-
-    if all(off == 0 for _, off in keys):
-        return []
     return keys

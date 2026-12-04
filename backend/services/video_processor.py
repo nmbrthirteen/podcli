@@ -1374,7 +1374,10 @@ def _look_room_x(
             continue
         offset = _look_room_offset(face.get("yaw"), crop_w)
         samples.append((t, _limit_look_room(offset, face["cx"], center, crop_w)))
-    keys = _look_room_keyframes(samples, crop_w)
+    # follow_within_runs writes a cut as two keys 1ms apart.
+    jumps = tuple(t1 for (t0, x0), (t1, x1) in zip(camera_keys, camera_keys[1:])
+                  if t1 - t0 < 0.01 and x0 != x1)
+    keys = _look_room_keyframes(samples, crop_w, cuts=jumps)
     if keys:
         log_event("crop", "look-room",
                   changes=sum(1 for (_, a), (_, b) in zip(keys, keys[1:]) if a != b),

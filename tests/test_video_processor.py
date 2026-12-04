@@ -956,6 +956,36 @@ class LookRoomCropTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
 
 
+class LookRoomAcrossCutsTests(unittest.TestCase):
+    """A two-up cut to the other speaker at 5.0s: +122px of look room before
+    it, -122px after. Smoothed over the whole clip, that was a 244px pan in
+    the 0.7s before the cut, on a shot that had not changed yet."""
+
+    WIDTH, CROP_W, CUT = 3840, 608, 5.0
+
+    def _offset_path(self):
+        left, right = 500, 2500
+        half = self.CROP_W / 2
+        detections = [
+            (i / 10, [_profile(left + half, 0.6)] if i / 10 < self.CUT
+             else [_profile(right + half, -0.6)])
+            for i in range(100)
+        ]
+        camera_keys = [(0.0, left), (self.CUT - 0.001, left), (self.CUT, right)]
+        base = f"if(lt(t\\,{self.CUT:.3f})\\,{left}\\,{right})"
+        expr = vp._look_room_x(base, camera_keys, detections, self.CROP_W, self.WIDTH)
+        return lambda t: _evaluate(expr, t) - (left if t < self.CUT else right)
+
+    def test_look_room_steps_with_the_cut(self):
+        offset = self._offset_path()
+        before = [offset(self.CUT - 0.7 + i * 0.05) for i in range(14)]
+        after = [offset(self.CUT + i * 0.05) for i in range(14)]
+        self.assertGreater(before[0], 100)
+        self.assertLess(after[0], -100)
+        self.assertEqual(set(before), {before[0]}, "look room moved before the cut")
+        self.assertEqual(set(after), {after[0]}, "look room was still moving after the cut")
+
+
 def vp_helpers_limit():
     from services import face_track_helpers
     return face_track_helpers.LOOK_ROOM_FACE_LIMIT
