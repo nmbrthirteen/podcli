@@ -74,7 +74,8 @@ const share = (bottom: number, lines: number, faces: FaceBand[], frame: Placemen
 
 /**
  * The close-up spot: top edge on the nose line, under the nose in nine
- * samples of ten. Null without landmarks or when it would cross the ceiling.
+ * samples of ten. Null without landmarks, or when it would cross the ceiling
+ * or drop below the safe area's floor.
  */
 const underNose = (faces: FaceBand[], lines: number, frame: PlacementFrame): number | null => {
   const noses = faces.flatMap((f) => (f.nose == null ? [] : [f.nose])).sort((a, b) => a - b);
@@ -85,7 +86,9 @@ const underNose = (faces: FaceBand[], lines: number, frame: PlacementFrame): num
 
   if (top < frame.ceiling) return null;
 
-  return frame.height - top - blockHeight(lines, frame);
+  const bottom = frame.height - top - blockHeight(lines, frame);
+
+  return bottom < frame.defaultBottom ? null : bottom;
 };
 
 /**
@@ -179,15 +182,15 @@ export function holdsForShot(
  * `cuts` are the clip times where the crop jumps or the layout switches;
  * between two of them is one shot, and a single-camera tracked clip is one
  * shot from end to end. Every group in a shot shares its position, sized for
- * the tallest group in it. A shot no face was seen in keeps the style's
- * margin.
+ * the tallest group in it. A shot no face was seen in gets null, and the
+ * caller places it as it would a clip with no face samples.
  */
 export function placeCaptionGroups(
   spans: CaptionSpan[],
   faces: FaceBand[],
   frame: PlacementFrame,
   cuts: number[] = [],
-): number[] {
+): (number | null)[] {
   const edges = [-Infinity, ...[...cuts].sort((a, b) => a - b), Infinity];
   const shotOf = (t: number) => edges.findIndex((edge, k) => t >= edge && t < edges[k + 1]);
 
@@ -202,7 +205,7 @@ export function placeCaptionGroups(
   return spans.map((span) => {
     const holds = shots[shotOf(span.start)];
 
-    if (!holds) return frame.defaultBottom;
+    if (!holds) return null;
 
     let bottom = holds[0].bottom;
 

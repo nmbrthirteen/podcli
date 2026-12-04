@@ -50,6 +50,15 @@ describe("chooseBand", () => {
     expect(chooseBand(held(CLOSE, 0, 5), 1, FRAME)).toBeCloseTo(UNDER_NOSE);
   });
 
+  it("never takes a spot under the nose that sits below the safe area", () => {
+    const high = { top: 0.3, bottom: 0.8, nose: 0.625, lips: 0.6875, mouth: 0.75 };
+    const low = { top: 0.5, bottom: 0.99, nose: 0.8125, lips: 0.90625, mouth: 0.96875 };
+    const faces = [...held(high, 0, 2), ...held(low, 2, 2.5)];
+
+    expect(faces).toHaveLength(10);
+    expect(chooseBand(faces, 1, FRAME)).toBe(420);
+  });
+
   it("stays low and accepts the overlap when nothing clears the mouth", () => {
     expect(chooseBand(held(TIGHT, 0, 5), 2, FRAME)).toBe(420);
   });
@@ -70,7 +79,8 @@ describe("placeCaptionGroups", () => {
         expect(new Set(placed).size).toBe(1);
 
         for (const bottom of placed) {
-          expect(blockTop(bottom, lines)).toBeGreaterThan(face.top * FRAME.height);
+          expect(bottom).not.toBeNull();
+          expect(blockTop(bottom ?? FRAME.defaultBottom, lines)).toBeGreaterThan(face.top * FRAME.height);
         }
       }
     }
@@ -128,7 +138,7 @@ describe("placeCaptionGroups", () => {
     });
   });
 
-  it("keeps the style's margin in a shot with no face", () => {
+  it("leaves a shot with no face to the caller's own placement", () => {
     const faces = held(CLOSE, 0, 10);
 
     const placed = placeCaptionGroups(
@@ -139,7 +149,7 @@ describe("placeCaptionGroups", () => {
     );
 
     expect(placed[0]).toBeCloseTo(UNDER_NOSE);
-    expect(placed[1]).toBe(420);
-    expect(placeCaptionGroups([{ start: 1, lines: 1 }], [], FRAME)).toEqual([420]);
+    expect(placed[1]).toBeNull();
+    expect(placeCaptionGroups([{ start: 1, lines: 1 }], [], FRAME)).toEqual([null]);
   });
 });
