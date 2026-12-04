@@ -91,6 +91,9 @@ def build(
         "end_second": clip["end_second"],
         "title": clip.get("title") or "clip",
         "keep_segments": clip.get("segments") or clip.get("keep_segments"),
+        # What the render actually played, after the sentence snap and
+        # tightening moved the requested ranges. Editor timelines read it.
+        "play_ranges": result.get("play_ranges"),
         "hook": clip.get("hook"),
         "trim_opening": clip.get("trim_opening"),
         "quality": quality,
