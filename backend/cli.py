@@ -1183,7 +1183,7 @@ def _parse_content_text(raw: str) -> dict:
     }
 
 
-def _emit_process_json(*, json_out, video_path, output_dir, quality, clips, results, interrupted, transcript=None):
+def _emit_process_json(*, json_out, video_path, output_dir, quality, clips, results, interrupted, transcript=None, timelines=None):
     payload_clips = []
     for i, result in enumerate(results):
         clip = clips[i] if i < len(clips) else {}
@@ -1231,6 +1231,8 @@ def _emit_process_json(*, json_out, video_path, output_dir, quality, clips, resu
         "transcript": transcript,
         "clips": payload_clips,
     }
+    if timelines:
+        payload["timelines"] = timelines
     print(json.dumps(payload, ensure_ascii=False), file=json_out, flush=True)
 
 
@@ -2222,6 +2224,16 @@ def cmd_process(args):
 
     print(f"\n  Output: {output_dir}/")
 
+    timelines = None
+    if getattr(args, "timelines", False) and success:
+        from services.timeline_export import TARGETS, export_timelines
+        try:
+            timelines = export_timelines(output_dir, list(TARGETS))
+            for target, path in timelines["timelines"].items():
+                print(f"  ✓ {target} timeline: {path}")
+        except (OSError, ValueError, RuntimeError) as e:
+            print(f"  ! Timelines not written: {e}", file=sys.stderr)
+
     accent = "\033[38;2;212;135;74m"
     gray = "\033[38;5;245m"
     bold = "\033[1m"
@@ -2240,6 +2252,7 @@ def cmd_process(args):
             results=results,
             interrupted=interrupted,
             transcript=transcript_info,
+            timelines=timelines,
         )
 
     # ── Post-render iteration ──
@@ -5478,6 +5491,8 @@ def main():
     proc.add_argument("--post-review", action="store_true", help="Open the post-render review loop after export")
     proc.add_argument("--json", action="store_true",
                       help="Emit one JSON object to stdout (clip paths, durations, scores, titles, captions); logs go to stderr")
+    proc.add_argument("--timelines", action="store_true",
+                      help="Also write Resolve, Final Cut and Premiere timelines into <output>/timelines/")
     proc.add_argument("-y", "--yes", action="store_true",
                       help="Do not prompt; render every suggested clip")
     proc.add_argument("-q", "--quiet", action="store_true",

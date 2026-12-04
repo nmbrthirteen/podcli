@@ -332,3 +332,17 @@ def test_export_cli_json_error(tmp_path, monkeypatch, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is False
     assert "No rendered clips" in payload["error"]
+
+
+def test_process_json_carries_timelines():
+    import io
+
+    out = io.StringIO()
+    timelines = {"ok": True, "timelines": {"fcp": "/x/timelines/Ep.fcpxml"}}
+    cli_mod._emit_process_json(json_out=out, video_path="ep.mp4", output_dir="/x", quality="high",
+                               clips=[], results=[], interrupted=False, timelines=timelines)
+    assert json.loads(out.getvalue())["timelines"] == timelines
+    out = io.StringIO()
+    cli_mod._emit_process_json(json_out=out, video_path="ep.mp4", output_dir="/x", quality="high",
+                               clips=[], results=[], interrupted=False)
+    assert "timelines" not in json.loads(out.getvalue())
