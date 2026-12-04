@@ -143,6 +143,11 @@ class ColorMatrixTests(unittest.TestCase):
         self.assertEqual(media_probe.hdr_transfer_for("bt2020-10", "bt2020"), "bt2020-10")
         self.assertEqual(media_probe.hdr_transfer_for(None, "bt2020"), "bt2020-10")
 
+    def test_color_range_reads_full_and_defaults_to_tv(self):
+        for tag, want in (("pc", "pc"), ("jpeg", "pc"), ("tv", "tv"), (None, "tv")):
+            with mock.patch.object(media_probe, "_source_color", return_value={"color_range": tag}):
+                self.assertEqual(media_probe.source_color_range("x.mp4"), want)
+
     def test_sdr_needs_no_tone_map(self):
         self.assertIsNone(media_probe.hdr_transfer_for("bt709", "bt709"))
         self.assertIsNone(media_probe.hdr_transfer_for("smpte170m", "smpte170m"))

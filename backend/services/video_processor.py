@@ -73,6 +73,7 @@ def _scale(width: int, height: int, source_path: str, options: str = "") -> str:
     return scale_filter(
         width, height, media_probe.source_color_matrix(source_path), options,
         hdr_transfer=media_probe.source_hdr_transfer(source_path),
+        source_range=media_probe.source_color_range(source_path),
     )
 
 

@@ -17,8 +17,10 @@ import tempfile
 import os
 import functools
 import sys
+from pathlib import Path
 
 from config.paths import paths
+from services import hdr_lut
 
 
 @functools.lru_cache(maxsize=1)
@@ -127,21 +129,30 @@ def ffmpeg_has_filter(name: str) -> bool:
     return any(line.split()[1:2] == [name] for line in (result.stdout or "").splitlines())
 
 
-def hdr_to_sdr_filter(transfer: str) -> str:
+def hdr_to_sdr_filter(transfer: str, source_range: str = "tv") -> str:
     """Tone-map BT.2020 frames (HLG, PQ or SDR) to BT.709 SDR.
 
-    zscale needs libzimg, which the bundled ffmpeg is built without.
-    colorspace is native to every build: it converts the gamut and reads the
-    signal through the BT.2020 curve. That matches the SDR fallback HLG was
-    designed for. A PQ source comes out in gamut but darker than a tone map.
+    zscale needs libzimg, which the bundled ffmpeg is built without. There
+    HLG and PQ go through a 3D LUT from hdr_lut instead: colorspace reads
+    every transfer through the SDR BT.2020 curve, so it cannot decode them.
+    An SDR BT.2020 source only needs its gamut converted, which colorspace
+    does natively.
 
     transfer: arib-std-b67, smpte2084 or bt2020-10, from source_hdr_transfer.
+    source_range: tv or pc, from source_color_range.
     """
     if ffmpeg_has_filter("zscale"):
         return (
             f"zscale=tin={transfer}:min=bt2020nc:pin=bt2020:t=linear:npl=100,"
             "format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,"
             "zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
+        )
+    if hdr_lut.supports(transfer):
+        cube = Path(hdr_lut.cube_path(transfer, paths["cache"])).as_posix()
+        return (
+            f"scale=in_color_matrix=bt2020:in_range={source_range},format=gbrp16le,"
+            f"lut3d=file='{cube}',"
+            "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"
         )
     return "colorspace=all=bt709:iall=bt2020"
 
@@ -152,6 +163,7 @@ def scale_filter(
     in_matrix: str = "auto",
     options: str = "",
     hdr_transfer: str | None = None,
+    source_range: str = "tv",
 ) -> str:
     """The scale every reframe uses: lanczos, converted to 709 and tagged so.
 
@@ -164,10 +176,11 @@ def scale_filter(
     hdr_transfer: set for an HDR or BT.2020 source. The scale alone converts
     only the matrix, so an iPhone HLG clip came out with 2020 primaries and
     the HLG curve under 709 tags: desaturated, with the wrong gamma.
+    source_range: the source's tv or pc range, read by the tone map.
     """
     tone_map = ""
     if hdr_transfer:
-        tone_map = hdr_to_sdr_filter(hdr_transfer) + ","
+        tone_map = hdr_to_sdr_filter(hdr_transfer, source_range) + ","
         in_matrix = "bt709"
     return (
         f"{tone_map}scale={width}:{height}:flags=lanczos+full_chroma_int"
