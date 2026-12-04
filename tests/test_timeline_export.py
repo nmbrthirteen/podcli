@@ -287,6 +287,7 @@ def test_bookend_fade_overlaps_the_intro_and_outro_like_the_render(tmp_path, mon
         tmp_path, monkeypatch, rendered_frames=420,
         srt="1\n00:00:01,500 --> 00:00:02,500\nfirst words\n",
         intro_path="intro.mp4", outro_path="outro.mp4", bookend_fade=0.5,
+        overlaps={"intro": 0.5, "outro": 0.5},
     )
     intro, body, outro = seq.pieces
     assert intro.frames == 45
@@ -335,6 +336,15 @@ def test_a_bookend_the_render_never_used_stays_off(tmp_path, monkeypatch):
     )
     assert [p.frames for p in seq.pieces] == [300]
     assert "warning" not in info
+
+
+def test_an_older_recipe_with_a_fade_warns_the_bookends_are_approximate(tmp_path, monkeypatch):
+    # 2s intro, 10s body, 0.5s fade: the full-fade guess matches this render.
+    _, info = _bookend_render(
+        tmp_path, monkeypatch, rendered_frames=345, srt="",
+        intro_path="intro.mp4", bookend_fade=0.5, overlaps=None,
+    )
+    assert "rendered before podcli recorded bookend overlaps" in info["warning"]
 
 
 def test_half_a_second_of_drift_warns(tmp_path, monkeypatch):

@@ -1240,6 +1240,14 @@ def _emit_process_json(*, json_out, video_path, output_dir, quality, clips, resu
     print(json.dumps(payload, ensure_ascii=False), file=json_out, flush=True)
 
 
+def _rendered_since(output_dir: str, since: float) -> bool:
+    """True when this run wrote at least one clip recipe into output_dir."""
+    try:
+        return any(entry.stat().st_mtime >= since for entry in Path(output_dir).glob("*.recipe.json"))
+    except OSError:
+        return False
+
+
 def _export_process_timelines(output_dir: str, language: str) -> tuple[dict | None, str | None]:
     """Write every timeline for a finished process run. Returns (result, error)."""
     from services.timeline_export import TARGETS, export_timelines
@@ -2291,8 +2299,9 @@ def cmd_process(args):
         )
 
     # After review, so the timelines hold the clips it added or re-rendered.
+    # Review can render clips even when every first render failed.
     timelines, timelines_error = None, None
-    if getattr(args, "timelines", False) and success:
+    if getattr(args, "timelines", False) and (success or _rendered_since(output_dir, t0)):
         timelines, timelines_error = _export_process_timelines(output_dir, caption_language)
 
     if getattr(args, "json", False):

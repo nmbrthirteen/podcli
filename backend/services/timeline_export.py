@@ -208,6 +208,11 @@ def build_sequence(recipe: dict, clip: Path, *, words: list, face_map: Optional[
             f"the timeline runs {seq.frames / fps:.2f}s and the rendered clip {out['duration_frames'] / fps:.2f}s; "
             "the render may have used settings this recipe does not record"
         )
+    elif overlaps is None and fade > 0 and (intro or outro):
+        info["warning"] = (
+            "this clip was rendered before podcli recorded bookend overlaps, so the intro and outro "
+            "assume the full fade; re-render the clip for an exact timeline"
+        )
     return seq, info
 
 

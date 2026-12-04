@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 
@@ -249,6 +250,15 @@ class CliTranscriptTests(unittest.TestCase):
         self._run_with_timelines(export, post_render=True, loop=loop)
 
         self.assertEqual(calls, ["review", "export"])
+
+    def test_rendered_since_sees_a_recipe_written_during_review(self):
+        with tempfile.TemporaryDirectory() as folder:
+            old = Path(folder, "Old_short.recipe.json")
+            old.write_text("{}")
+            os.utime(old, (1000, 1000))
+            self.assertFalse(cli_mod._rendered_since(folder, 2000))
+            Path(folder, "New_short.recipe.json").write_text("{}")
+            self.assertTrue(cli_mod._rendered_since(folder, 2000))
 
     def test_process_timelines_report_skipped_clips_and_warnings(self):
         result = self._timelines_result(
