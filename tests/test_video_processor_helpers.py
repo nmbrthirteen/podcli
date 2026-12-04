@@ -17,6 +17,21 @@ if BACKEND_ROOT not in sys.path:
 from services import video_processor as vp
 
 
+class CropJumpTimesTests(unittest.TestCase):
+    """Where the crop lands on a new framing, for the captions to restart at."""
+
+    def test_a_quick_move_of_a_quarter_width_is_a_jump(self):
+        keyframes = [(0.0, 100), (2.0, 100), (2.2, 400), (5.0, 420)]
+        self.assertEqual(vp._crop_jump_times(keyframes, 1000), [2.2])
+
+    def test_a_slow_follow_is_not(self):
+        self.assertEqual(vp._crop_jump_times([(0.0, 100), (3.0, 500)], 1000), [])
+
+    def test_held_keyframes_jump_however_far_apart_they_are(self):
+        keyframes = [(0.0, 100), (3.0, 500), (6.0, 510)]
+        self.assertEqual(vp._crop_jump_times(keyframes, 1000, within=None), [3.0])
+
+
 class SimplifyKeyframesTests(unittest.TestCase):
     def test_short_input_is_unchanged(self):
         self.assertEqual(vp._simplify_keyframes([]), [])

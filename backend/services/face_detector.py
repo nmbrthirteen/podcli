@@ -78,7 +78,8 @@ def detect_faces(detector_tuple, frame, frame_width: int, frame_height: int) -> 
     Detect faces in a single frame using YuNet.
 
     detector_tuple: the return value of create_detector()
-    Returns list of dicts: [{cx, cy, fw, fh, confidence, yaw, mouth_y}, ...]
+    Returns list of dicts: [{cx, cy, fw, fh, confidence, yaw, nose_y, lip_y, mouth_y}, ...]
+    lip_y is the higher mouth corner and mouth_y the lower one.
     Coordinates are in original frame space.
     """
     import cv2
@@ -101,6 +102,8 @@ def detect_faces(detector_tuple, frame, frame_width: int, frame_height: int) -> 
         conf = float(face[-1])
         # Row layout: box (4), right eye, left eye, nose, mouth corners (2 each), score.
         yaw = face_yaw(float(face[4]), float(face[6]), float(face[8]), float(face[2]))
+        nose_y = float(face[9]) * scale_y
+        lip_y = min(float(face[11]), float(face[13])) * scale_y
         mouth_y = max(float(face[11]), float(face[13])) * scale_y
 
         if w < frame_width * MIN_FACE_RATIO:
@@ -116,6 +119,8 @@ def detect_faces(detector_tuple, frame, frame_width: int, frame_height: int) -> 
             "fh": h,
             "confidence": round(conf, 3),
             "yaw": round(yaw, 3),
+            "nose_y": int(nose_y),
+            "lip_y": int(lip_y),
             "mouth_y": int(mouth_y),
         })
 
@@ -128,18 +133,21 @@ def is_available() -> bool:
 
 
 # The mouth corners sit on the lip line. The lower lip and a jaw that moves
-# while talking reach about this much of the box height further down.
+# while talking reach about this much of the box height further down, and the
+# upper lip about half that further up.
 _MOUTH_REACH = 0.1
+_LIP_REACH = 0.05
 
 
 def face_bands(detections: list, frame_height: int, min_share: float = 0.5) -> list[dict]:
     """Where faces sit vertically, per sample, as fractions of the frame height.
 
     detections: [(t, faces)] from detect_faces. Returns [{t, top, bottom,
-    mouth}], one per sample that saw a face, spanning every face at least
-    min_share as wide as the largest: a small face far behind the speaker
-    is not one the captions need to keep off. mouth is the lowest point a
-    mouth reaches, when the landmarks gave one.
+    nose, lips, mouth}], one per sample that saw a face, spanning every face
+    at least min_share as wide as the largest: a small face far behind the
+    speaker is not one the captions need to keep off. When the landmarks gave
+    them, nose is the lowest nose tip, lips the highest point a mouth reaches
+    and mouth the lowest.
     """
     bands = []
     if frame_height <= 0:
@@ -156,6 +164,12 @@ def face_bands(detections: list, frame_height: int, min_share: float = 0.5) -> l
             "top": round(max(0.0, top), 4),
             "bottom": round(min(1.0, bottom), 4),
         }
+        noses = [f["nose_y"] for f in kept if f.get("nose_y") is not None]
+        if noses:
+            band["nose"] = round(min(1.0, max(noses) / frame_height), 4)
+        lips = [f["lip_y"] - f["fh"] * _LIP_REACH for f in kept if f.get("lip_y") is not None]
+        if lips:
+            band["lips"] = round(max(0.0, min(lips) / frame_height), 4)
         mouths = [f["mouth_y"] + f["fh"] * _MOUTH_REACH for f in kept if f.get("mouth_y") is not None]
         if mouths:
             band["mouth"] = round(min(1.0, max(mouths) / frame_height), 4)

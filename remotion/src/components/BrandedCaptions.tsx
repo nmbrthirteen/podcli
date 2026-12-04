@@ -16,8 +16,10 @@ interface Props {
   words: Word[];
   style: CaptionStyle;
   faceY?: number | null; // normalized 0-1 (0=top, 1=bottom)
-  /** Faces over time; each caption group is placed clear of them. */
+  /** Faces over time; the captions hold one spot per shot clear of the mouth. */
   faces?: FaceBand[] | null;
+  /** Clip seconds where the crop jumps or the layout switches. */
+  shotCuts?: number[];
   captionPosition?: CaptionPosition;
   /**
    * Whether a logo is on the frame, and where. The mark itself is drawn by
@@ -144,6 +146,7 @@ export const BrandedCaptions: React.FC<Props> = ({
   style,
   faceY,
   faces,
+  shotCuts,
   captionPosition = "auto",
   hasLogo = false,
   logoPosition = "top-left",
@@ -167,7 +170,7 @@ export const BrandedCaptions: React.FC<Props> = ({
   // Dynamic margin: if face is in the lower portion, push captions further down
   // faceY is normalized 0-1 (0=top, 1=bottom)
   // Default margin is style.marginBottom. If face center is below 0.55, reduce margin.
-  // This is the placement for a caption group no face sample covers.
+  // This is the placement when the clip came with no face samples.
   const baseMargin = style.marginBottom * s;
   let dynamicMargin = baseMargin;
 
@@ -197,21 +200,20 @@ export const BrandedCaptions: React.FC<Props> = ({
     return placeCaptionGroups(
       chunks.map((chunk) => ({
         start: chunk.start,
-        end: chunk.displayEnd,
         lines: splitCaptionLines(chunk.words, 2, singleLine)[1].length > 0 ? 2 : 1,
       })),
       faces,
       {
         height,
         defaultBottom: bottomLogo ? Math.max(baseMargin, logoFloor) : baseMargin,
-        floor: bottomLogo ? logoFloor : FLOOR * s,
         ceiling: Math.max(safeFor(width, height).top * s, topLogo ? logoFloor : 0),
         lineHeight: fontSize * LINE_HEIGHT + 2 * PILL_PAD * s,
         lineGap: LINE_GAP * s,
         gap: FACE_GAP * s,
       },
+      shotCuts,
     );
-  }, [chunks, faces, captionPosition, singleLine, height, width, s, fontSize,
+  }, [chunks, faces, shotCuts, captionPosition, singleLine, height, width, s, fontSize,
     baseMargin, bottomLogo, topLogo, logoFloor]);
 
   const placed = activeChunk && placements ? placements[chunks.indexOf(activeChunk)] : null;

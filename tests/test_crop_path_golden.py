@@ -332,6 +332,19 @@ class UseFaceMapSpeakerGuardTests(unittest.TestCase):
         words = [{"word": "hi", "start": 0.0, "end": 0.4, "speaker": "SPEAKER_01"}]
         self.assertEqual(self._call(fm, words), "2357")
 
+    def test_a_switch_between_speakers_is_a_shot_cut(self):
+        fm = self._face_map(speaker_mappings={"SPEAKER_00": 0, "SPEAKER_01": 1})
+        words = [
+            {"word": "hi", "start": 0.0, "end": 2.0, "speaker": "SPEAKER_00"},
+            {"word": "yes", "start": 3.0, "end": 5.0, "speaker": "SPEAKER_01"},
+        ]
+        cuts = []
+        vp._use_face_map(
+            face_map=fm, transcript_words=words, clip_start=0.0,
+            width=3840, height=2160, target_ratio=1080 / 1920, cuts=cuts,
+        )
+        self.assertEqual(cuts, [3.0])
+
 
 class SaneSpeakerMappingsTests(unittest.TestCase):
     """A stale face map must not hand a bad cluster index to the tracker."""

@@ -32,8 +32,10 @@ export interface CaptionedClipProps {
   style: CaptionStyle;
   logoSrc?: string;
   faceY?: number | null;
-  /** Faces over time, for placing each caption group clear of the mouth. */
+  /** Faces over time, for placing the captions clear of the mouth. */
   faces?: FaceBand[] | null;
+  /** Clip seconds where the crop jumps or the layout switches. */
+  shotCuts?: number[];
   /** Face height as a fraction of the frame, when one was measured. */
   faceH?: number | null;
   captionPosition?: CaptionPosition;
@@ -67,6 +69,7 @@ export const CaptionedClip: React.FC<CaptionedClipProps> = ({
   logoSrc,
   faceY,
   faces,
+  shotCuts,
   faceH,
   captionPosition = "auto",
   captionScale: captionSize = 1,
@@ -208,7 +211,7 @@ export const CaptionedClip: React.FC<CaptionedClipProps> = ({
         <StyledCaptions theme={theme} words={words} style={captionStyle} />
       ) : voice.name === "branded" ? (
         <BrandedCaptions words={words} style={captionStyle} faceY={faceY} faces={faces}
-          captionPosition={captionPosition} hasLogo={Boolean(logoSrc)}
+          shotCuts={shotCuts} captionPosition={captionPosition} hasLogo={Boolean(logoSrc)}
           logoPosition={logoPosition} singleLine={singleLine} />
       ) : (
         <CaptionComponent words={words} style={captionStyle} motion={captionMotion}

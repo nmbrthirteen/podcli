@@ -1,129 +1,145 @@
 import { describe, it, expect } from "vitest";
-import { faceSpan, placeCaptionGroups } from "./placement";
-import type { FaceBand, PlacementFrame } from "./placement";
+import { chooseBand, placeCaptionGroups } from "./placement";
+import type { CaptionSpan, FaceBand, PlacementFrame } from "./placement";
 
 // Branded at 1080x1920: 420 margin, 100px type at 1.25 line height.
 const FRAME: PlacementFrame = {
   height: 1920,
   defaultBottom: 420,
-  floor: 80,
   ceiling: 200,
   lineHeight: 133,
   lineGap: 8,
   gap: 24,
 };
 
-const held = (top: number, bottom: number, from = 0, to = 10, mouth?: number): FaceBand[] =>
-  Array.from({ length: Math.round((to - from) * 4) + 1 }, (_, i) => ({
-    t: from + i / 4,
-    top,
-    bottom,
-    ...(mouth != null && { mouth }),
-  }));
+type Face = Omit<FaceBand, "t">;
 
-const blockOf = (bottom: number, lines: number) => {
-  const blockBottom = FRAME.height - bottom;
+// A face filling the frame: the low band sits on the mouth, and the words fit
+// between the nose and the lips.
+const CLOSE: Face = { top: 0.2, bottom: 0.9, nose: 0.55, lips: 0.7, mouth: 0.82 };
 
-  return { top: blockBottom - lines * FRAME.lineHeight - (lines - 1) * FRAME.lineGap, bottom: blockBottom };
-};
+// The Nativity close-up: no room between nose and mouth either.
+const TIGHT: Face = { top: 0.24, bottom: 0.86, nose: 0.62, lips: 0.66, mouth: 0.76 };
 
-describe("faceSpan", () => {
-  it("spans every sample the group shows across, padded a quarter second", () => {
-    const faces = [
-      { t: 0.0, top: 0.3, bottom: 0.6, mouth: 0.5 },
-      { t: 1.0, top: 0.2, bottom: 0.7, mouth: 0.6 },
-      { t: 2.0, top: 0.1, bottom: 0.9, mouth: 0.8 },
-    ];
+// A medium shot: the mouth ends well above the low band.
+const MEDIUM: Face = { top: 0.2, bottom: 0.5, nose: 0.38, lips: 0.42, mouth: 0.47 };
 
-    expect(faceSpan(faces, 0.8, 1.2, 1000)).toEqual({ top: 200, bottom: 700, mouth: 600 });
-    expect(faceSpan(faces, 1.8, 1.9, 1000)).toEqual({ top: 100, bottom: 900, mouth: 800 });
+// A medium shot whose mouth sits right where the close-up spot would be.
+const LOW_MOUTH: Face = { top: 0.3, bottom: 0.68, nose: 0.5, lips: 0.57, mouth: 0.62 };
+
+const held = (face: Face, from: number, to: number): FaceBand[] =>
+  Array.from({ length: Math.round((to - from) * 4) }, (_, i) => ({ t: from + i / 4, ...face }));
+
+const groups = (from: number, to: number, lines = 1): CaptionSpan[] =>
+  Array.from({ length: Math.round((to - from) * 2) }, (_, i) => ({ start: from + i / 2, lines }));
+
+const blockTop = (bottom: number, lines: number) =>
+  FRAME.height - bottom - lines * FRAME.lineHeight - (lines - 1) * FRAME.lineGap;
+
+// Where the close-up spot puts a one-line block: top edge on the nose line.
+const UNDER_NOSE = FRAME.height - CLOSE.nose! * FRAME.height - FRAME.lineHeight;
+
+describe("chooseBand", () => {
+  it("keeps the low band when nine samples in ten clear it", () => {
+    const faces = held(MEDIUM, 0, 10).map((f, i) => (i % 20 === 0 ? { ...f, ...CLOSE } : f));
+
+    expect(chooseBand(faces, 2, FRAME)).toBe(420);
   });
 
-  it("treats the chin as the mouth when no landmarks came with the box", () => {
-    expect(faceSpan([{ t: 1, top: 0.3, bottom: 0.6 }], 1, 1, 1000)?.mouth).toBe(600);
+  it("takes the spot under the nose when that clears the mouth and the low band does not", () => {
+    expect(chooseBand(held(CLOSE, 0, 5), 1, FRAME)).toBeCloseTo(UNDER_NOSE);
   });
 
-  it("is null when nothing was seen near the group", () => {
-    expect(faceSpan([{ t: 5, top: 0.3, bottom: 0.6 }], 0, 1, 1920)).toBeNull();
+  it("stays low and accepts the overlap when nothing clears the mouth", () => {
+    expect(chooseBand(held(TIGHT, 0, 5), 2, FRAME)).toBe(420);
   });
 });
 
 describe("placeCaptionGroups", () => {
-  it("keeps the style's margin when the face sits above it", () => {
-    // A wide shot: the face ends at 45% of the frame.
-    const [bottom] = placeCaptionGroups([{ start: 1, end: 2, lines: 2 }], held(0.2, 0.45), FRAME);
-    expect(bottom).toBe(420);
+  it("holds the low band through a steady medium shot", () => {
+    const placed = placeCaptionGroups(groups(0, 20, 2), held(MEDIUM, 0, 20), FRAME);
+
+    expect(new Set(placed)).toEqual(new Set([420]));
   });
 
-  it("moves under the chin when the default would sit on the mouth", () => {
-    // A medium close-up: chin at 68%, the default block spans 1226-1500.
-    const faces = held(0.3, 0.68);
-    const [bottom] = placeCaptionGroups([{ start: 1, end: 2, lines: 1 }], faces, FRAME);
-    const chin = 0.68 * FRAME.height;
-    expect(bottom).not.toBeNull();
-    const block = blockOf(bottom!, 1);
-    expect(block.top).toBeGreaterThanOrEqual(chin + FRAME.gap);
-    expect(bottom!).toBeGreaterThanOrEqual(FRAME.floor);
+  it("never puts a close-up's words above the head", () => {
+    for (const face of [TIGHT, CLOSE, { top: 0.05, bottom: 0.98 }]) {
+      for (const lines of [1, 2]) {
+        const placed = placeCaptionGroups(groups(0, 12, lines), held(face, 0, 12), FRAME);
+
+        expect(new Set(placed).size).toBe(1);
+
+        for (const bottom of placed) {
+          expect(blockTop(bottom, lines)).toBeGreaterThan(face.top * FRAME.height);
+        }
+      }
+    }
   });
 
-  it("goes above the face when there is no room under the chin", () => {
-    const faces = held(0.3, 0.86);
-    const [bottom] = placeCaptionGroups([{ start: 1, end: 2, lines: 2 }], faces, FRAME);
-    const block = blockOf(bottom!, 2);
-    expect(block.bottom).toBeLessThanOrEqual(0.3 * FRAME.height - FRAME.gap);
-    expect(block.top).toBeGreaterThanOrEqual(FRAME.ceiling);
+  it("holds one position across the Nativity close-up", () => {
+    const placed = placeCaptionGroups(groups(0, 38, 2), held(TIGHT, 0, 38), FRAME);
+
+    expect(new Set(placed)).toEqual(new Set([420]));
   });
 
-  it("keeps off the mouth in a close-up with room neither under the chin nor above", () => {
-    // The Nativity close-up at 1.5s: face from 24% to 86%, mouth down to 76%.
-    const faces = held(0.24, 0.86, 0, 10, 0.76);
-    const [bottom] = placeCaptionGroups([{ start: 1, end: 2, lines: 2 }], faces, FRAME);
-    const block = blockOf(bottom!, 2);
-    expect(block.top).toBeGreaterThanOrEqual(0.76 * FRAME.height + FRAME.gap);
-    expect(bottom!).toBeGreaterThanOrEqual(FRAME.floor);
-    // The style's own margin put the words across the mouth.
-    expect(blockOf(420, 2).bottom).toBeGreaterThan(0.76 * FRAME.height);
+  it("lets a shot change bring a new position, right at the cut", () => {
+    const faces = [...held(MEDIUM, 0, 10), ...held(CLOSE, 10, 20)];
+    const spans = groups(0, 20);
+    const placed = placeCaptionGroups(spans, faces, FRAME, [10]);
+
+    spans.forEach((span, i) => {
+      if (span.start < 10) expect(placed[i]).toBe(420);
+      else expect(placed[i]).toBeCloseTo(UNDER_NOSE);
+    });
   });
 
-  it("drops to the floor when the face fills the frame", () => {
-    const [bottom] = placeCaptionGroups([{ start: 1, end: 2, lines: 2 }], held(0.05, 0.98), FRAME);
-    expect(bottom).toBe(FRAME.floor);
+  it("holds against a one second blip", () => {
+    const faces = [...held(MEDIUM, 0, 8), ...held(CLOSE, 8, 9), ...held(MEDIUM, 9, 20)];
+    const placed = placeCaptionGroups(groups(0, 20), faces, FRAME);
+
+    expect(new Set(placed)).toEqual(new Set([420]));
   });
 
-  it("decides each group against the faces on screen while it shows", () => {
-    const faces = [...held(0.2, 0.45, 0, 3), ...held(0.24, 0.86, 3.25, 6, 0.76)];
+  it("holds the new spot against a one second blip right after a move", () => {
+    const faces = [
+      ...held(LOW_MOUTH, 0, 5),
+      ...held(CLOSE, 5, 10),
+      ...held(LOW_MOUTH, 10, 11),
+      ...held(CLOSE, 11, 20),
+    ];
 
-    const [wide, close] = placeCaptionGroups(
-      [{ start: 1, end: 2, lines: 2 }, { start: 4, end: 5, lines: 2 }],
-      faces,
-      FRAME,
-    );
+    const spans = groups(0, 20);
+    const placed = placeCaptionGroups(spans, faces, FRAME);
 
-    expect(wide).toBe(420);
-    expect(close).not.toBe(420);
+    spans.forEach((span, i) => {
+      if (span.start < 5) expect(placed[i]).toBe(420);
+      else expect(placed[i]).toBeCloseTo(UNDER_NOSE);
+    });
   });
 
-  it("holds a position across groups while it still clears the face", () => {
-    // Chin drifts by a few pixels between groups: the words stay put.
-    const faces = [...held(0.3, 0.68, 0, 2), ...held(0.3, 0.672, 2.25, 4)];
+  it("moves once for a long stretch on the mouth and moves back after it", () => {
+    const faces = [...held(LOW_MOUTH, 0, 6), ...held(CLOSE, 6, 12), ...held(LOW_MOUTH, 12, 20)];
+    const spans = groups(0, 20);
+    const placed = placeCaptionGroups(spans, faces, FRAME);
 
-    const [first, second] = placeCaptionGroups(
-      [{ start: 0.5, end: 1.5, lines: 1 }, { start: 2.5, end: 3.5, lines: 1 }],
-      faces,
-      FRAME,
-    );
-
-    expect(second).toBe(first);
+    spans.forEach((span, i) => {
+      if (span.start < 6 || span.start >= 12) expect(placed[i]).toBe(420);
+      else expect(placed[i]).toBeCloseTo(UNDER_NOSE);
+    });
   });
 
-  it("leaves groups with no face data to the caller", () => {
+  it("keeps the style's margin in a shot with no face", () => {
+    const faces = held(CLOSE, 0, 10);
+
     const placed = placeCaptionGroups(
-      [{ start: 1, end: 2, lines: 2 }, { start: 20, end: 21, lines: 2 }],
-      held(0.24, 0.86, 0, 3),
+      [{ start: 5, lines: 1 }, { start: 15, lines: 1 }],
+      faces,
       FRAME,
+      [10],
     );
 
-    expect(placed[1]).toBeNull();
-    expect(placeCaptionGroups([{ start: 1, end: 2, lines: 1 }], [], FRAME)).toEqual([null]);
+    expect(placed[0]).toBeCloseTo(UNDER_NOSE);
+    expect(placed[1]).toBe(420);
+    expect(placeCaptionGroups([{ start: 1, lines: 1 }], [], FRAME)).toEqual([420]);
   });
 });

@@ -72,6 +72,15 @@ def _scale(width: int, height: int, source_path: str, options: str = "") -> str:
     return scale_filter(width, height, media_probe.source_color_matrix(source_path), options)
 
 
+def _manual_crop_steps(keyframes: list, crop_w: int, width: int) -> list[tuple[float, int]]:
+    """Manual keyframes as [(t, crop_x)] in time order, clamped to the frame."""
+    def cx(pct: float) -> int:
+        center = (max(0.0, min(100.0, pct)) / 100.0) * width
+        return int(max(0, min(width - crop_w, round(center - crop_w / 2))))
+
+    return sorted(((float(k["t"]), cx(float(k["x_pct"]))) for k in keyframes), key=lambda p: p[0])
+
+
 def _manual_crop_x_expr(keyframes: list, crop_w: int, width: int) -> str:
     """Build an FFmpeg x-expression that HOLDS each manual keyframe's position
     until the next keyframe, then snaps (step function, no glide).
@@ -79,11 +88,7 @@ def _manual_crop_x_expr(keyframes: list, crop_w: int, width: int) -> str:
     keyframes: [(t_seconds, center_x_pct 0-100), ...] in clip-relative time.
     Returns crop x (top-left) as a function of t, clamped to the frame.
     """
-    def cx(pct: float) -> int:
-        center = (max(0.0, min(100.0, pct)) / 100.0) * width
-        return int(max(0, min(width - crop_w, round(center - crop_w / 2))))
-
-    kf = sorted(((float(k["t"]), cx(float(k["x_pct"]))) for k in keyframes), key=lambda p: p[0])
+    kf = _manual_crop_steps(keyframes, crop_w, width)
     if not kf:
         return str(max(0, (width - crop_w) // 2))
     # Hold the first position before t0; each later keyframe overrides from its time on.
@@ -92,6 +97,24 @@ def _manual_crop_x_expr(keyframes: list, crop_w: int, width: int) -> str:
     for t_i, x_i in kf:
         expr = f"if(gte(t\\,{t_i:.3f})\\,{x_i}\\,{expr})"
     return expr
+
+
+def _crop_jump_times(keyframes: list, crop_w: int, within: Optional[float] = 0.5) -> list[float]:
+    """Times the crop lands on a new framing: a quarter of its width or more.
+
+    keyframes: [(t, crop_x)] in clip time. With `within` the crop glides
+    between keyframes, and only a move that finishes inside that many seconds
+    counts; slower ones are the camera following a face. With None the crop
+    holds each keyframe and snaps at the next, so every big step counts.
+    """
+    jumps = []
+    for (t0, x0), (t1, x1) in zip(keyframes, keyframes[1:]):
+        if abs(x1 - x0) < crop_w / 4:
+            continue
+        if within is not None and t1 - t0 > within:
+            continue
+        jumps.append(round(float(t1), 3))
+    return jumps
 
 
 def _sane_speaker_mappings(face_map: Optional[dict]) -> Optional[dict]:
@@ -262,12 +285,15 @@ def crop_to_vertical(
     report: When a dict is passed, report["strategy_used"] is set to the strategy
             that produced the frame: manual, speaker-hardcut, speaker, face or center.
             A face or speaker request with speaker labels in the clip reports speaker.
+            report["shot_cuts"] lists the times, in clip seconds, where the crop
+            jumps to a new framing or the layout switches.
     """
     width, height = get_dimensions(input_path)
 
-    def used(name: str) -> None:
+    def used(name: str, cuts: Optional[list] = None) -> None:
         if report is not None:
             report["strategy_used"] = name
+            report["shot_cuts"] = sorted(cuts or [])
 
     # What the caller asked for, kept because `strategy` is reassigned on the
     # way down the ladder. A clip that asked to follow the speaker and ended up
@@ -296,7 +322,8 @@ def crop_to_vertical(
         crop_y = max(0, (height - crop_h) // 2)
         x_expr = _manual_crop_x_expr(crop_keyframes, crop_w, width)
         vf = f"crop={crop_w}:{crop_h}:x='{x_expr}':y={crop_y},{_scale(target_w, target_h, input_path)}"
-        used("manual")
+        steps = _manual_crop_steps(crop_keyframes, crop_w, width)
+        used("manual", _crop_jump_times(steps, crop_w, within=None))
         return _run_ffmpeg_with_fallback(
             intermediate=True,
             cmd_parts_before_enc=["ffmpeg", "-y", "-i", input_path, "-vf", vf],
@@ -308,6 +335,7 @@ def crop_to_vertical(
     if strategy == "speaker-hardcut" and face_map:
         crop_h = height
         crop_y = max(0, (height - crop_h) // 2)
+        map_cuts: list[float] = []
         x_expr = _use_face_map(
             face_map=face_map,
             transcript_words=transcript_words,
@@ -317,13 +345,14 @@ def crop_to_vertical(
             target_ratio=target_ratio,
             crop_h=crop_h,
             hard_cut=True,
+            cuts=map_cuts,
         )
         if x_expr:
             log_event("crop", "chose=speaker-hardcut", source=f"{width}x{height}")
             crop_w = int(crop_h * target_ratio)
             crop_w = min(crop_w, width)
             vf = f"crop={crop_w}:{crop_h}:{x_expr}:{crop_y},{_scale(target_w, target_h, input_path)}"
-            used("speaker-hardcut")
+            used("speaker-hardcut", map_cuts)
             return _run_ffmpeg_with_fallback(
                 intermediate=True,
                 cmd_parts_before_enc=[
@@ -402,21 +431,24 @@ def crop_to_vertical(
         # to the wrong person for the whole render.
         scanned_here = bool(face_map) and not face_map.get("speaker_mappings")
         if speakers_in_clip or scanned_here:
+            track_cuts: list[float] = []
             result = _track_and_crop(
                 input_path, output_path,
                 width, height, target_w, target_h,
                 transcript_words, clip_start,
                 face_map=face_map,
+                cuts=track_cuts,
             )
             if result:
                 log_event("crop", "chose=speaker-track", speakers=len(speakers_in_clip))
-                used("speaker" if speakers_in_clip else "face")
+                used("speaker" if speakers_in_clip else "face", track_cuts)
                 return result
             log_event("crop", "fallback", reason="speaker_track_failed", speakers=len(speakers_in_clip))
 
         if face_map:
             crop_h = height
             crop_y = max(0, (height - crop_h) // 2)
+            map_cuts = []
             x_expr = _use_face_map(
                 face_map=face_map,
                 transcript_words=transcript_words,
@@ -425,13 +457,14 @@ def crop_to_vertical(
                 height=height,
                 target_ratio=target_ratio,
                 crop_h=crop_h,
+                cuts=map_cuts,
             )
             if x_expr:
                 log_event("crop", "chose=face-map", source=f"{width}x{height}")
                 crop_w = int(crop_h * target_ratio)
                 crop_w = min(crop_w, width)
                 vf = f"crop={crop_w}:{crop_h}:{x_expr}:{crop_y},{_scale(target_w, target_h, input_path)}"
-                used("face")
+                used("face", map_cuts)
                 return _run_ffmpeg_with_fallback(
                     intermediate=True,
                     cmd_parts_before_enc=[
@@ -449,15 +482,17 @@ def crop_to_vertical(
                     label="crop_face_map",
                 )
 
+        track_cuts = []
         result = _track_and_crop(
             input_path, output_path,
             width, height, target_w, target_h,
             transcript_words, clip_start,
             face_map=face_map,
+            cuts=track_cuts,
         )
         if result:
             log_event("crop", "chose=face-track")
-            used("face")
+            used("face", track_cuts)
             return result
         log_event("crop", "fallback", reason="face_track_failed", to="center")
         strategy = "center"
@@ -1408,6 +1443,7 @@ def _track_and_crop(
     transcript_words: Optional[list] = None,
     clip_start: float = 0,
     face_map: Optional[dict] = None,
+    cuts: Optional[list] = None,
 ) -> Optional[str]:
     """Adaptive face tracking, with any failure reported as "no crop".
 
@@ -1421,7 +1457,7 @@ def _track_and_crop(
     try:
         return _track_and_crop_inner(
             input_path, output_path, width, height, target_w, target_h,
-            transcript_words, clip_start, face_map,
+            transcript_words, clip_start, face_map, cuts,
         )
     except Exception as exc:
         log_event(
@@ -1441,6 +1477,7 @@ def _track_and_crop_inner(
     transcript_words: Optional[list] = None,
     clip_start: float = 0,
     face_map: Optional[dict] = None,
+    cuts: Optional[list] = None,
 ) -> Optional[str]:
     """
     Adaptive face tracking with sticky visual tracks and heavy-tripod movement.
@@ -1451,7 +1488,12 @@ def _track_and_crop_inner(
     3. One chosen visual track per merged speaker turn
     4. Heavy-tripod camera movement with a safe zone
     5. Vertical position fixed for full-height crop
+
+    cuts, when passed, is filled with the times the crop jumps to a new
+    framing or the layout switches.
     """
+    if cuts is None:
+        cuts = []
     try:
         import cv2
         from services.face_detector import create_detector, detect_faces
@@ -1746,6 +1788,7 @@ def _track_and_crop_inner(
                     else:
                         merged_runs.append(r)
                 runs = merged_runs
+            cuts[:] = [r[0] for r in runs[1:]]
 
             if len(runs) <= 1:
                 # Single layout: static crop, no transitions needed
@@ -1778,8 +1821,9 @@ def _track_and_crop_inner(
                    for i in range(len(runs) - 1)):
                 widest = max(abs(runs[i + 1][2] - runs[i][2])
                              for i in range(len(runs) - 1))
-                cuts = _source_cut_times(input_path)
-                snapped = _snap_runs_to_source_cuts(runs, cuts)
+                source_cuts = _source_cut_times(input_path)
+                snapped = _snap_runs_to_source_cuts(runs, source_cuts)
+                cuts[:] = [r[0] for r in snapped[1:]]
                 moved = sum(1 for a, b in zip(runs, snapped) if abs(a[1] - b[1]) > 0.001)
                 followed = _follow_within_runs(
                     snapped,
@@ -1794,7 +1838,7 @@ def _track_and_crop_inner(
                       f"{_scale(target_w, target_h, input_path)}")
                 log_event("crop", "chose=mixed-step-cuts", runs=len(runs),
                           widest=int(widest), reach=int(reach),
-                          cuts=len(cuts), snapped=moved)
+                          cuts=len(source_cuts), snapped=moved)
                 stepped = _run_ffmpeg_with_fallback(
                     intermediate=True,
                     cmd_parts_before_enc=["ffmpeg", "-y", "-i", input_path, "-vf", vf],
@@ -1819,6 +1863,7 @@ def _track_and_crop_inner(
                     return stepped
                 log_event("crop", "fallback", reason="mixed_steps_failed",
                           to="dissolve")
+                cuts[:] = [r[0] for r in runs[1:]]
 
             # Multiple layouts: crop each segment separately, join
             # with cross-dissolve so transitions feel editorial.
@@ -2016,6 +2061,7 @@ def _track_and_crop_inner(
                 # most faces in frame rather than the longest one.
                 best_run = max(runs, key=lambda r: r[1] - r[0])
                 crop_x = _crop_for(best_run[2])
+                cuts.clear()
                 vf = f"crop={crop_w}:{crop_h}:{crop_x}:{crop_y},{_scale(target_w, target_h, input_path)}"
                 log_event("crop", "fallback", reason="mixed_join_failed", to="static")
                 return _run_ffmpeg_with_fallback(
@@ -2240,6 +2286,7 @@ def _track_and_crop_inner(
             x_expr = _look_room_x(x_expr, keyframes_x, detections, crop_w, width)
         vf = f"crop={crop_w}:{crop_h}:{x_expr}:{crop_y}{blur_filter},{_scale(target_w, target_h, input_path)}{zoom_filter}"
 
+    cuts[:] = _crop_jump_times(keyframes_x, crop_w)
     return _run_ffmpeg_with_fallback(
         intermediate=True,
         cmd_parts_before_enc=["ffmpeg", "-y", "-i", input_path, "-vf", vf],
@@ -2565,6 +2612,7 @@ def _use_face_map(
     target_ratio: float,
     crop_h: int = None,
     hard_cut: bool = False,
+    cuts: Optional[list] = None,
 ) -> Optional[str]:
     """
     Use pre-computed face_map from transcription to determine crop position.
@@ -2573,6 +2621,7 @@ def _use_face_map(
     For multi-speaker clips: builds speaker-aware panning expression.
     For single-speaker: returns the dominant speaker's crop position.
     crop_h: if set, compute crop width from this height (for vertical zoom).
+    cuts: when passed, filled with the times the crop moves to another speaker.
     """
     clusters = face_map.get("clusters", [])
     speaker_mappings = face_map.get("speaker_mappings", {})
@@ -2697,6 +2746,10 @@ def _use_face_map(
 
     if not keyframes:
         return str(default_x)
+
+    if cuts is not None:
+        steps = [(0.0, default_x)] + keyframes if pan_duration == 0.0 else keyframes
+        cuts[:] = _crop_jump_times(steps, crop_w, within=None if pan_duration == 0.0 else 0.5)
 
     if pan_duration == 0.0:
         expr = str(default_x)

@@ -94,6 +94,10 @@ class ClipGeneratorTests(unittest.TestCase):
             self.assertIn("--logo", argv, f"{style} lost the logo")
 
     def _render_words(self, **kwargs):
+        """The words one Remotion render was handed."""
+        return self._render_payload(**kwargs).get("words")
+
+    def _render_payload(self, **kwargs):
         """The words payload one Remotion render was handed.
 
         Read inside the call: the file is written next to the output and the
@@ -126,7 +130,12 @@ class ClipGeneratorTests(unittest.TestCase):
                     logo_path=logo_path,
                     **kwargs,
                 )
-        return seen.get("words")
+        return seen
+
+    def test_the_crop_cuts_reach_the_caption_pass(self):
+        payload = self._render_payload(caption_style="branded", shot_cuts=[3.5, 9.0])
+        self.assertEqual(payload["shotCuts"], [3.5, 9.0])
+        self.assertEqual(self._render_payload(caption_style="branded")["shotCuts"], [])
 
     def test_captions_off_still_draws_the_rest(self):
         """Captions off is not "draw nothing".

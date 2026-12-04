@@ -815,7 +815,7 @@ class VideoProcessorTests(unittest.TestCase):
         words = [{"word": "hi", "start": 0.0, "end": 0.4, "speaker": "SPEAKER_00"}]
         for requested in ("face", "speaker"):
             report, track_crop = self._crop(requested, words, track="tracked.mp4")
-            self.assertEqual(report, {"strategy_used": "speaker"})
+            self.assertEqual(report, {"strategy_used": "speaker", "shot_cuts": []})
             track_crop.assert_called_once()
 
     def test_speaker_labels_without_a_face_map_still_use_the_speaker_path(self):
@@ -847,10 +847,28 @@ class VideoProcessorTests(unittest.TestCase):
         track_crop.assert_not_called()
 
     def test_manual_request_with_keyframes_reports_manual(self):
-        keyframes = [{"time": 0.0, "x": 0.5}]
+        keyframes = [{"t": 0.0, "x_pct": 50}]
         with mock.patch.object(vp, "_manual_crop_x_expr", return_value="100"):
             report, _ = self._crop("manual", [], keyframes=keyframes)
         self.assertEqual(report["strategy_used"], "manual")
+
+    def test_manual_keyframes_report_their_jumps_as_shot_cuts(self):
+        # Crop 607 wide on 1920: 20% to 80% is a jump, 80% to 82% is a nudge.
+        keyframes = [{"t": 0.0, "x_pct": 20}, {"t": 4.0, "x_pct": 80}, {"t": 6.0, "x_pct": 82}]
+        with mock.patch.object(vp, "_manual_crop_x_expr", return_value="100"):
+            report, _ = self._crop("manual", [], keyframes=keyframes)
+        self.assertEqual(report["shot_cuts"], [4.0])
+
+    def test_track_cuts_reach_the_report(self):
+        def track(*args, cuts=None, **kwargs):
+            cuts.extend([5.0, 2.0])
+            return "tracked.mp4"
+
+        with mock.patch.object(vp, "get_dimensions", return_value=(1920, 1080)), \
+             mock.patch.object(vp, "_track_and_crop", side_effect=track):
+            report = {}
+            vp.crop_to_vertical("in.mp4", "out.mp4", strategy="face", report=report)
+        self.assertEqual(report, {"strategy_used": "face", "shot_cuts": [2.0, 5.0]})
 
     def test_manual_without_keyframes_reports_what_it_fell_back_to(self):
         report, _ = self._crop("manual", [], track="tracked.mp4")

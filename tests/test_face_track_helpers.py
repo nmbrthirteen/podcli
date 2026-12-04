@@ -598,6 +598,16 @@ class FaceBandsTests(unittest.TestCase):
         self.assertGreater(band["mouth"], 1200 / 1920)
         self.assertLess(band["mouth"], band["bottom"])
 
+    def test_the_nose_and_the_top_of_the_lips_come_with_the_landmarks(self):
+        faces = [{"cx": 540, "cy": 1000, "fw": 600, "fh": 800,
+                  "nose_y": 1060, "lip_y": 1180, "mouth_y": 1200}]
+        [band] = self.bands([(0.0, faces)], 1920)
+        self.assertAlmostEqual(band["nose"], 1060 / 1920, places=4)
+        # The higher mouth corner less the reach of the upper lip.
+        self.assertAlmostEqual(band["lips"], (1180 - 40) / 1920, places=4)
+        self.assertLess(band["nose"], band["lips"])
+        self.assertLess(band["lips"], band["mouth"])
+
     def test_samples_without_a_face_are_skipped(self):
         self.assertEqual(self.bands([(0.0, []), (0.25, [])], 1920), [])
 
@@ -619,4 +629,6 @@ class FaceBandsTests(unittest.TestCase):
         [band] = self.bands([(0.0, faces)], 1920)
         self.assertEqual(band["bottom"], 1.0)
         self.assertNotIn("mouth", band)
+        self.assertNotIn("nose", band)
+        self.assertNotIn("lips", band)
         self.assertEqual(self.bands([(0.0, faces)], 0), [])

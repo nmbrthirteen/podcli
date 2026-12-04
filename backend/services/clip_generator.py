@@ -771,9 +771,13 @@ def _render_with_remotion(
     theme: Optional[dict] = None,
     captions: bool = True,
     duration: Optional[float] = None,
+    shot_cuts: Optional[list] = None,
 ) -> tuple[bool, Optional[str]]:
     """
     Render captions using Remotion. Returns (success, optional_prores_overlay_path).
+
+    shot_cuts: times, in clip seconds, where the crop jumps or the layout
+    switches. The captions hold one position between them.
     """
     global _remotion_available
     import subprocess
@@ -866,7 +870,8 @@ def _render_with_remotion(
         payload = {
             "words": adjusted_words,
             "faceY": face_y_norm,  # normalized face center Y (0-1), null if unknown
-            "faces": face_samples,  # [{t, top, bottom, mouth}], fractions of the frame height
+            "faces": face_samples,  # [{t, top, bottom, nose, lips, mouth}], fractions of the frame height
+            "shotCuts": shot_cuts or [],
         }
         with open(words_file, "w", encoding="utf-8") as f:
             json.dump(payload, f)
@@ -1440,6 +1445,7 @@ def generate_clip(
                         theme=theme,
                         captions=captions,
                         duration=duration,
+                        shot_cuts=crop_report.get("shot_cuts"),
                     )
 
                 if not remotion_ok and not captions:
