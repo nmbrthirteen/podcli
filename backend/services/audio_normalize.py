@@ -8,9 +8,20 @@ YouTube Shorts standard).
 from __future__ import annotations
 
 import json
+import re
 
 from services.media_probe import ffmpeg_timeout, get_media_duration_seconds
 from utils.proc import run as proc_run
+
+
+# The delivered file's true peak never goes above this. loudnorm aims lower
+# because its limiter runs before the resample to 44.1k and the AAC encode,
+# and both overshoot: a clip aimed at -1.5 measured -0.3 dBTP once encoded.
+TRUE_PEAK_CEILING = -1.0
+_LOUDNORM_TP = -2.0
+# Trims land this far under the ceiling, so one retry is normally enough.
+_TRIM_MARGIN = 0.2
+_MAX_TRIMS = 2
 
 
 def normalize_audio(
@@ -18,12 +29,16 @@ def normalize_audio(
     output_path: str,
     target_lufs: float = -14.0,
 ) -> str:
-    """Normalize audio to target LUFS.
+    """Normalize audio to target LUFS with the true peak at or under -1 dBTP.
 
     Uses a two-pass loudnorm filter when possible: first pass measures
     the clip's loudness stats, second pass applies linear correction.
     Falls back to a single-pass loudnorm when measurement is missing
     or returns −inf (silent / very short clips).
+
+    The encoded result is then measured, and if the encode pushed the true
+    peak over the ceiling the audio is redone with the gain trimmed by the
+    overshoot. The picture is stream-copied every time.
     """
     timeout = ffmpeg_timeout(get_media_duration_seconds(input_path))
 
@@ -31,7 +46,7 @@ def normalize_audio(
     measure_cmd = [
         "ffmpeg", "-y",
         "-i", input_path,
-        "-af", f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11:print_format=json",
+        "-af", f"loudnorm=I={target_lufs}:TP={_LOUDNORM_TP}:LRA=11:print_format=json",
         "-f", "null", "-",
     ]
     result = proc_run(measure_cmd, timeout=timeout, check=False)
@@ -41,7 +56,7 @@ def normalize_audio(
     if loudnorm_data:
         # Second pass: apply measured correction.
         af_filter = (
-            f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11:"
+            f"loudnorm=I={target_lufs}:TP={_LOUDNORM_TP}:LRA=11:"
             f"measured_I={loudnorm_data.get('input_i', '-24')}:"
             f"measured_TP={loudnorm_data.get('input_tp', '-1')}:"
             f"measured_LRA={loudnorm_data.get('input_lra', '7')}:"
@@ -51,23 +66,66 @@ def normalize_audio(
         )
     else:
         # Single-pass fallback.
-        af_filter = f"loudnorm=I={target_lufs}:TP=-1.5:LRA=11"
+        af_filter = f"loudnorm=I={target_lufs}:TP={_LOUDNORM_TP}:LRA=11"
 
+    trim_db = 0.0
+    for _ in range(_MAX_TRIMS + 1):
+        af = f"{af_filter},volume={trim_db:.2f}dB" if trim_db else af_filter
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", input_path,
+            "-af", af,
+            "-c:v", "copy",
+            "-c:a", "aac",
+            "-b:a", "192k",
+            "-ar", "44100",
+            "-movflags", "+faststart",
+            output_path,
+        ]
+        result = proc_run(cmd, timeout=timeout, check=False)
+        if result.returncode != 0:
+            raise RuntimeError(f"FFmpeg normalize failed: {result.stderr[-500:]}")
+        peak = measure_true_peak(output_path, timeout)
+        step = peak_trim_db(peak)
+        if step == 0.0:
+            break
+        trim_db += step
+    return output_path
+
+
+def peak_trim_db(true_peak: float | None, ceiling: float = TRUE_PEAK_CEILING) -> float:
+    """Gain change, in dB, that brings a measured true peak under the ceiling.
+
+    0.0 when it is already under, or when nothing could be measured.
+    """
+    if true_peak is None or true_peak <= ceiling:
+        return 0.0
+    return round(ceiling - true_peak - _TRIM_MARGIN, 2)
+
+
+def measure_true_peak(path: str, timeout: float) -> float | None:
+    """The file's audio true peak in dBTP, from ebur128, or None."""
     cmd = [
-        "ffmpeg", "-y",
-        "-i", input_path,
-        "-af", af_filter,
-        "-c:v", "copy",
-        "-c:a", "aac",
-        "-b:a", "192k",
-        "-ar", "44100",
-        "-movflags", "+faststart",
-        output_path,
+        "ffmpeg", "-nostats", "-i", path,
+        "-map", "0:a:0", "-af", "ebur128=peak=true", "-f", "null", "-",
     ]
     result = proc_run(cmd, timeout=timeout, check=False)
     if result.returncode != 0:
-        raise RuntimeError(f"FFmpeg normalize failed: {result.stderr[-500:]}")
-    return output_path
+        return None
+    return _parse_true_peak(result.stderr)
+
+
+def _parse_true_peak(stderr: str | None) -> float | None:
+    """The true-peak value from ebur128's closing summary."""
+    if not stderr:
+        return None
+    summary = stderr[stderr.rfind("Summary:"):] if "Summary:" in stderr else ""
+    block = summary[summary.find("True peak:"):] if "True peak:" in summary else ""
+    match = re.search(r"Peak:\s*(-?(?:\d+(?:\.\d+)?|inf))\s*dBFS", block)
+    if not match:
+        return None
+    value = match.group(1)
+    return None if value.endswith("inf") else float(value)
 
 
 def _parse_loudnorm_stats(stderr: str) -> dict | None:

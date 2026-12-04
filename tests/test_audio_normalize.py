@@ -58,9 +58,43 @@ class ParseLoudnormStatsTests(unittest.TestCase):
         self.assertIsNone(an._parse_loudnorm_stats(stderr))
 
 
+def _ebur128_summary(dbtp: float) -> str:
+    return (
+        "[Parsed_ebur128_0 @ 0x1] t: 0.1 TPK: -33.8 dBFS\n"
+        "[Parsed_ebur128_0 @ 0x1] Summary:\n\n"
+        "  Integrated loudness:\n    I:         -14.2 LUFS\n\n"
+        "  True peak:\n"
+        f"    Peak:       {dbtp:.1f} dBFS\n"
+    )
+
+
+class TruePeakTests(unittest.TestCase):
+    def test_parses_the_summary_peak_not_a_running_value(self):
+        self.assertEqual(an._parse_true_peak(_ebur128_summary(-0.3)), -0.3)
+
+    def test_unparseable_or_silent_is_none(self):
+        self.assertIsNone(an._parse_true_peak(""))
+        self.assertIsNone(an._parse_true_peak("no summary"))
+        self.assertIsNone(an._parse_true_peak(_ebur128_summary(-1.0).replace("-1.0", "-inf")))
+
+    def test_trim_lands_under_the_ceiling(self):
+        # The Creativity clip measured -0.3 dBTP after the encode.
+        trim = an.peak_trim_db(-0.3)
+        self.assertLess(trim, 0)
+        self.assertLessEqual(-0.3 + trim, an.TRUE_PEAK_CEILING)
+
+    def test_no_trim_at_or_under_the_ceiling_or_unknown(self):
+        self.assertEqual(an.peak_trim_db(-1.0), 0.0)
+        self.assertEqual(an.peak_trim_db(-3.2), 0.0)
+        self.assertEqual(an.peak_trim_db(None), 0.0)
+
+
 class NormalizeAudioTests(unittest.TestCase):
     def _ok(self, stderr: str = "") -> mock.Mock:
         return mock.Mock(returncode=0, stdout="", stderr=stderr)
+
+    def _peak(self, dbtp: float) -> mock.Mock:
+        return self._ok(stderr=_ebur128_summary(dbtp))
 
     def test_two_pass_when_loudnorm_stats_available(self):
         measure_stderr = (
@@ -70,11 +104,11 @@ class NormalizeAudioTests(unittest.TestCase):
         )
         with mock.patch.object(
             an, "proc_run",
-            side_effect=[self._ok(stderr=measure_stderr), self._ok()],
+            side_effect=[self._ok(stderr=measure_stderr), self._ok(), self._peak(-2.1)],
         ) as mocked:
             result = an.normalize_audio("/in.mp4", "/out.mp4")
             self.assertEqual(result, "/out.mp4")
-            self.assertEqual(mocked.call_count, 2)
+            self.assertEqual(mocked.call_count, 3)
             # Second call (apply) should include the measured values
             apply_cmd = mocked.call_args_list[1].args[0]
             joined = " ".join(apply_cmd)
@@ -84,7 +118,7 @@ class NormalizeAudioTests(unittest.TestCase):
     def test_single_pass_fallback_on_missing_stats(self):
         with mock.patch.object(
             an, "proc_run",
-            side_effect=[self._ok(stderr="no stats here"), self._ok()],
+            side_effect=[self._ok(stderr="no stats here"), self._ok(), self._peak(-2.1)],
         ) as mocked:
             result = an.normalize_audio("/in.mp4", "/out.mp4")
             self.assertEqual(result, "/out.mp4")
@@ -98,7 +132,7 @@ class NormalizeAudioTests(unittest.TestCase):
         measure_stderr = '{"input_i": "-inf"}'
         with mock.patch.object(
             an, "proc_run",
-            side_effect=[self._ok(stderr=measure_stderr), self._ok()],
+            side_effect=[self._ok(stderr=measure_stderr), self._ok(), self._peak(-2.1)],
         ) as mocked:
             result = an.normalize_audio("/in.mp4", "/out.mp4")
             apply_cmd = mocked.call_args_list[1].args[0]
@@ -108,12 +142,48 @@ class NormalizeAudioTests(unittest.TestCase):
     def test_custom_target_lufs(self):
         with mock.patch.object(
             an, "proc_run",
-            side_effect=[self._ok(stderr=""), self._ok()],
+            side_effect=[self._ok(stderr=""), self._ok(), self._peak(-2.1)],
         ) as mocked:
             an.normalize_audio("/in.mp4", "/out.mp4", target_lufs=-16.0)
             apply_cmd = mocked.call_args_list[1].args[0]
             joined = " ".join(apply_cmd)
             self.assertIn("loudnorm=I=-16.0", joined)
+
+    def test_loudnorm_aims_under_the_ceiling(self):
+        with mock.patch.object(
+            an, "proc_run",
+            side_effect=[self._ok(stderr=""), self._ok(), self._peak(-2.1)],
+        ) as mocked:
+            an.normalize_audio("/in.mp4", "/out.mp4")
+            joined = " ".join(mocked.call_args_list[1].args[0])
+            self.assertIn(f"TP={an._LOUDNORM_TP}", joined)
+            self.assertLess(an._LOUDNORM_TP, an.TRUE_PEAK_CEILING)
+
+    def test_encode_overshoot_is_trimmed_and_redone(self):
+        with mock.patch.object(
+            an, "proc_run",
+            side_effect=[
+                self._ok(stderr=""),
+                self._ok(), self._peak(-0.3),
+                self._ok(), self._peak(-1.4),
+            ],
+        ) as mocked:
+            an.normalize_audio("/in.mp4", "/out.mp4")
+            self.assertEqual(mocked.call_count, 5)
+            first = " ".join(mocked.call_args_list[1].args[0])
+            redo = " ".join(mocked.call_args_list[3].args[0])
+            self.assertNotIn("volume=", first)
+            self.assertIn(f"volume={an.peak_trim_db(-0.3):.2f}dB", redo)
+            # Picture is never re-encoded by the loudness step.
+            self.assertIn("-c:v copy", redo)
+
+    def test_trims_stop_after_the_cap(self):
+        effects = [self._ok(stderr="")]
+        for _ in range(an._MAX_TRIMS + 1):
+            effects += [self._ok(), self._peak(0.5)]
+        with mock.patch.object(an, "proc_run", side_effect=effects) as mocked:
+            an.normalize_audio("/in.mp4", "/out.mp4")
+            self.assertEqual(mocked.call_count, 1 + 2 * (an._MAX_TRIMS + 1))
 
     def test_raises_on_apply_failure(self):
         fail = mock.Mock(returncode=1, stdout="", stderr="broken")
