@@ -507,8 +507,10 @@ func setup(args []string) int {
 		fmt.Fprintf(os.Stderr, "  setup:   could not record completion (%v)\n", err)
 	}
 	if engine.MCPServer() != "" {
-		if mcpRegisteredToSelf() {
+		if state := claudeMCPState(); state == mcpRegistered {
 			fmt.Printf("  mcp:     already registered with Claude Code\n")
+		} else if state == mcpUnknown {
+			fmt.Fprintf(os.Stderr, "  mcp:     Claude Code didn't answer in time, so its registration was left as is\n")
 		} else if _, err := exec.LookPath("claude"); err != nil {
 			// Claude MCP registration is optional; Codex users do not need this.
 		} else if err := registerMCPServer(); err != nil {
@@ -517,8 +519,10 @@ func setup(args []string) int {
 			fmt.Printf("  mcp:     registered with Claude Code\n")
 		}
 
-		if codexMCPRegisteredToSelf() {
+		if state := codexMCPState(); state == mcpRegistered {
 			fmt.Printf("  mcp:     already registered with Codex\n")
+		} else if state == mcpUnknown {
+			fmt.Fprintf(os.Stderr, "  mcp:     Codex didn't answer in time, so its registration was left as is\n")
 		} else if _, err := exec.LookPath("codex"); err != nil {
 			// Codex MCP registration is optional; Claude users do not need this.
 		} else if err := registerCodexMCPServer(); err != nil {
@@ -549,28 +553,44 @@ func registerMCPServer() error {
 	return nil
 }
 
-func mcpRegisteredToSelf() bool {
+type mcpState int
+
+const (
+	mcpMissing mcpState = iota
+	mcpRegistered
+	// mcpUnknown means the agent CLI didn't answer in time. Setup must not
+	// re-register then, because Claude's re-register removes the entry first.
+	mcpUnknown
+)
+
+func claudeMCPState() mcpState {
 	claude, err := exec.LookPath("claude")
 	if err != nil {
-		return false
+		return mcpMissing
 	}
 	self, err := os.Executable()
 	if err != nil {
-		return false
+		return mcpMissing
 	}
-	return mcpGetMentions(claude, self)
+	return mcpGetState(claude, self)
 }
 
-// mcpGetMentions asks an agent CLI for its podcli entry. A CLI that blocks
+// mcpGetState asks an agent CLI for its podcli entry. A CLI that blocks
 // (a locked keychain, a slow health check) would otherwise hang doctor and
 // every app waiting on it, so the check gives up after 10 seconds.
-func mcpGetMentions(cli, self string) bool {
+func mcpGetState(cli, self string) mcpState {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cli, "mcp", "get", "podcli")
 	cmd.WaitDelay = time.Second
 	out, err := cmd.CombinedOutput()
-	return err == nil && strings.Contains(string(out), self)
+	if ctx.Err() != nil {
+		return mcpUnknown
+	}
+	if err == nil && strings.Contains(string(out), self) {
+		return mcpRegistered
+	}
+	return mcpMissing
 }
 
 // registerCodexMCPServer points Codex at this binary's `mcp` command. Unlike
@@ -591,16 +611,16 @@ func registerCodexMCPServer() error {
 	return nil
 }
 
-func codexMCPRegisteredToSelf() bool {
+func codexMCPState() mcpState {
 	codex, err := exec.LookPath("codex")
 	if err != nil {
-		return false
+		return mcpMissing
 	}
 	self, err := os.Executable()
 	if err != nil {
-		return false
+		return mcpMissing
 	}
-	return mcpGetMentions(codex, self)
+	return mcpGetState(codex, self)
 }
 
 func mcpInstall() int {
@@ -1015,22 +1035,33 @@ func modelChecks() []doctorCheck {
 func mcpRegistrationChecks() []doctorCheck {
 	var checks []doctorCheck
 	if _, err := exec.LookPath("claude"); err == nil {
-		ok := mcpRegisteredToSelf()
+		state := claudeMCPState()
 		checks = append(checks, doctorCheck{
 			Name:   "mcp registration (Claude)",
-			OK:     ok,
-			Detail: pick(ok, "registered", "not registered for this folder - run `podcli mcp install` here"),
+			OK:     state == mcpRegistered,
+			Detail: mcpDetail(state, "not registered for this folder - run `podcli mcp install` here"),
 		})
 	}
 	if _, err := exec.LookPath("codex"); err == nil {
-		ok := codexMCPRegisteredToSelf()
+		state := codexMCPState()
 		checks = append(checks, doctorCheck{
 			Name:   "mcp registration (Codex)",
-			OK:     ok,
-			Detail: pick(ok, "registered", "not registered - run `podcli mcp install`"),
+			OK:     state == mcpRegistered,
+			Detail: mcpDetail(state, "not registered - run `podcli mcp install`"),
 		})
 	}
 	return levelRegistrationChecks(checks)
+}
+
+func mcpDetail(state mcpState, missing string) string {
+	switch state {
+	case mcpRegistered:
+		return "registered"
+	case mcpUnknown:
+		return "didn't answer within 10 seconds"
+	default:
+		return missing
+	}
 }
 
 func pick(cond bool, ifTrue, ifFalse string) string {
