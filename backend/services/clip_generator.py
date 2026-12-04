@@ -1239,7 +1239,8 @@ def generate_clip(
                 keep_segments[-1]["end"],
                 max_end=keep_segments[-1]["end"] + max(0.0, spec.dur_max - kept),
             )
-            if snapped_end > keep_segments[-1]["end"]:
+            # The snap can also pull an end back out of the next word.
+            if snapped_end > keep_segments[-1]["start"] + 0.5:
                 keep_segments[-1]["end"] = snapped_end
 
         end_second, keep_segments = _bound_range_to_source(
@@ -1247,6 +1248,7 @@ def generate_clip(
         )
         start_second = keep_segments[0]["start"]
         end_second = keep_segments[-1]["end"]
+        snapped_segments = [dict(s) for s in keep_segments]
 
         # If Claude returned a single segment, still auto-trim pauses within it.
         # Multiple segments means Claude made deliberate editorial cuts. Trust those.
@@ -1271,6 +1273,7 @@ def generate_clip(
                 max_end=start_second + spec.dur_max,
             )
             end_second, _ = _bound_range_to_source(start_second, end_second, None, source_duration)
+        snapped_segments = [{"start": start_second, "end": end_second}]
 
         # Auto-build tight segments: cut long pauses and isolated fillers
         if transcript_words and tighten_body:
@@ -1287,24 +1290,33 @@ def generate_clip(
             keep_segments = None
             duration = end_second - start_second
 
+    snapped_total = sum(s["end"] - s["start"] for s in snapped_segments)
     if duration < 0.75 * llm_total and llm_total >= 8.0:
-        print(
-            f"  Boundary revert: post-trim duration {duration:.1f}s < "
-            f"75% of asked {llm_total:.1f}s - using original range",
-            file=sys.stderr,
-            flush=True,
-        )
-        if orig_keep_segments:
-            keep_segments = [dict(s) for s in orig_keep_segments]
-            keep_segments.sort(key=lambda s: s["start"])
+        if snapped_total >= 0.75 * llm_total:
+            # Cutting the pauses took too much, often laughter after a
+            # punchline. Keep the pauses and the clean edges.
+            keep_segments = snapped_segments
             start_second = keep_segments[0]["start"]
             end_second = keep_segments[-1]["end"]
-            duration = sum(s["end"] - s["start"] for s in keep_segments)
-        elif (llm_end_second - llm_start_second) <= spec.dur_max:
-            start_second = llm_start_second
-            end_second = llm_end_second
-            keep_segments = None
-            duration = end_second - start_second
+            duration = snapped_total
+        else:
+            print(
+                f"  Boundary revert: post-trim duration {duration:.1f}s < "
+                f"75% of asked {llm_total:.1f}s - using original range",
+                file=sys.stderr,
+                flush=True,
+            )
+            if orig_keep_segments:
+                keep_segments = [dict(s) for s in orig_keep_segments]
+                keep_segments.sort(key=lambda s: s["start"])
+                start_second = keep_segments[0]["start"]
+                end_second = keep_segments[-1]["end"]
+                duration = sum(s["end"] - s["start"] for s in keep_segments)
+            elif (llm_end_second - llm_start_second) <= spec.dur_max:
+                start_second = llm_start_second
+                end_second = llm_end_second
+                keep_segments = None
+                duration = end_second - start_second
 
     # The body is final here. The hook is cut as given (widened only to whole
     # words) and put ahead of it, so every later step reads play_ranges, in

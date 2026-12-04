@@ -873,6 +873,42 @@ class SentenceSnapRangeTests(unittest.TestCase):
         self.assertEqual(bounded, 4.05)
 
 
+class TighteningRevertTests(unittest.TestCase):
+    """Laughter is no longer a word, so tightening can cut most of a clip.
+    The revert must keep the snapped edges, not the raw requested range."""
+
+    class _Stop(Exception):
+        pass
+
+    def _cut_range(self, words, keep_segments):
+        cut = mock.Mock(side_effect=self._Stop())
+        with tempfile.TemporaryDirectory() as td:
+            video = os.path.join(td, "ep.mp4")
+            with open(video, "wb") as fh:
+                fh.write(b"x")
+            with mock.patch.object(cg, "_get_media_duration", return_value=100.0), \
+                 mock.patch.object(cg, "probe_has_audio_stream", return_value=True), \
+                 mock.patch("services.audiogram.is_audio_only", return_value=False), \
+                 mock.patch.object(cg, "cut_segment", cut):
+                with self.assertRaises(self._Stop):
+                    cg.generate_clip(
+                        video_path=video, start_second=keep_segments[0]["start"],
+                        end_second=keep_segments[-1]["end"], transcript_words=words,
+                        keep_segments=keep_segments, output_dir=td,
+                    )
+        return cut.call_args.args[2], cut.call_args.args[3]
+
+    def test_long_laughter_keeps_the_clean_edges(self):
+        words = [
+            _word("done.", 0.0, 1.0),
+            _word("So", 1.5, 1.8), _word("this", 1.8, 2.2), _word("works.", 2.2, 3.0),
+            _word("And", 12.0, 12.3), _word("more", 12.3, 12.8), _word("here.", 12.8, 13.5),
+        ] + [_word(f"w{i}", 13.5 + i * 0.5, 14.0 + i * 0.5) for i in range(11)] + [_word("end.", 19.0, 19.6)]
+        start, end = self._cut_range(words, [{"start": 0.9, "end": 20.0}])
+        self.assertAlmostEqual(start, 1.42, places=3)
+        self.assertAlmostEqual(end, 20.0, places=3)
+
+
 class SentenceSnapOrderTests(unittest.TestCase):
     class _Stop(Exception):
         pass
