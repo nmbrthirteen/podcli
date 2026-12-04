@@ -3320,13 +3320,17 @@ def concat_outro(
     output_path: str,
     crossfade_duration: float = 0.8,
     transition: str = "fadeblack",
+    report: Optional[dict] = None,
 ) -> str:
     """
     Append an outro video to the end of the main clip with a crossfade transition.
 
     Uses FFmpeg xfade filter for a smooth video crossfade and acrossfade for audio.
     Falls back to hard cut if xfade fails (older FFmpeg).
+    `report["overlap"]` gets the seconds the two clips actually overlap.
     """
+    if report is not None:
+        report["overlap"] = 0.0
     width, height = get_dimensions(input_path)
 
     main_duration = _get_media_duration_seconds(input_path, default=30.0)
@@ -3441,6 +3445,8 @@ def concat_outro(
                 if result.returncode == 0:
                     if os.path.exists(outro_scaled):
                         os.remove(outro_scaled)
+                    if report is not None:
+                        report["overlap"] = safe_crossfade
                     return output_path
             except Exception:
                 continue

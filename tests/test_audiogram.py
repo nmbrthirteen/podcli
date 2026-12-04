@@ -6,6 +6,7 @@ already paid for. These cover knowing, from the header, that there is no picture
 in it, and being careful about when that is worth stopping a run over.
 """
 
+import json
 import os
 import sys
 import tempfile
@@ -147,6 +148,35 @@ class WindowTests(unittest.TestCase):
                             transcript_words=words, title="clip",
                             output_dir=tempfile.mkdtemp(),
                         )
+
+    def test_non_speech_tags_are_not_drawn_as_captions(self):
+        words = [
+            {"word": "[", "start": 9.6, "end": 9.7},
+            {"word": "Laughter", "start": 9.7, "end": 10.2},
+            {"word": "]", "start": 10.2, "end": 10.3},
+            {"word": "hello", "start": 11.0, "end": 11.4},
+            {"word": "[Applause]", "start": 12.0, "end": 13.0},
+            {"word": "world.", "start": 13.0, "end": 13.4},
+        ]
+        drawn = []
+
+        def read_props(cmd, **_kw):
+            with open(cmd[cmd.index("--props") + 1], encoding="utf-8") as fh:
+                drawn.extend(w["word"] for w in json.load(fh)["words"])
+            return mock.Mock(returncode=1, stderr="stop here")
+
+        with mock.patch.object(audiogram, "envelope", return_value=[[0.5]]):
+            with mock.patch.object(audiogram, "extract_cover", return_value=None):
+                with mock.patch.object(audiogram, "proc_run", side_effect=read_props):
+                    with self.assertRaises(RuntimeError):
+                        audiogram.render_audiogram(
+                            audio_path="/tmp/x.mp3", start_second=10, end_second=20,
+                            caption_style="hormozi",
+                            spec=mock.Mock(width=1080, height=1920, name="vertical"),
+                            transcript_words=words, title="clip",
+                            output_dir=tempfile.mkdtemp(),
+                        )
+        self.assertEqual(drawn, ["hello", "world."])
 
     def test_a_window_with_no_audio_says_so(self):
         with mock.patch.object(audiogram, "envelope", return_value=[]):

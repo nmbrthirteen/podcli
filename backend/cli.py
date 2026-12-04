@@ -1183,7 +1183,8 @@ def _parse_content_text(raw: str) -> dict:
     }
 
 
-def _emit_process_json(*, json_out, video_path, output_dir, quality, clips, results, interrupted, transcript=None):
+def _emit_process_json(*, json_out, video_path, output_dir, quality, clips, results, interrupted, transcript=None,
+                       timelines=None, timelines_error=None):
     payload_clips = []
     for i, result in enumerate(results):
         clip = clips[i] if i < len(clips) else {}
@@ -1231,7 +1232,56 @@ def _emit_process_json(*, json_out, video_path, output_dir, quality, clips, resu
         "transcript": transcript,
         "clips": payload_clips,
     }
+    if timelines:
+        payload["timelines"] = timelines
+    if timelines_error:
+        # The clips rendered, so ok stays true. Retry with `podcli export <output_dir>`.
+        payload["timelines_error"] = timelines_error
     print(json.dumps(payload, ensure_ascii=False), file=json_out, flush=True)
+
+
+def _rendered_since(output_dir: str, since: float) -> bool:
+    """True when this run wrote at least one clip recipe into output_dir."""
+    try:
+        return any(entry.stat().st_mtime >= since for entry in Path(output_dir).glob("*.recipe.json"))
+    except OSError:
+        return False
+
+
+def _export_process_timelines(output_dir: str, language: str) -> tuple[dict | None, str | None]:
+    """Write every timeline for a finished process run. Returns (result, error)."""
+    from services.timeline_export import TARGETS, export_timelines
+
+    try:
+        result = export_timelines(output_dir, list(TARGETS), language=language)
+    except (OSError, ValueError, RuntimeError) as e:
+        print(f"  ! Timelines not written: {e}", file=sys.stderr)
+        return None, str(e)
+    _print_timelines(result)
+    return result, None
+
+
+def _print_timelines(result: dict) -> None:
+    print(f"  {len(result['sequences'])} clips on the timeline")
+    for target, path in result["timelines"].items():
+        print(f"  ✓ {target}: {path}")
+    for path in result.get("resolve_all", [])[1:]:
+        print(f"  ✓ resolve: {path}")
+    if result["premiere_captions"]:
+        print(f"  ✓ premiere captions: {os.path.dirname(result['premiere_captions'][0])}")
+    for seq in result["sequences"]:
+        if seq.get("warning"):
+            print(f"  ! {seq['title']}: {seq['warning']}", file=sys.stderr)
+    for skip in result["skipped"]:
+        print(f"  ! Skipped {os.path.basename(skip['recipe'])}: {skip['reason']}", file=sys.stderr)
+
+
+def _caption_language(transcript: dict, config: dict) -> str:
+    """The episode's language code for timeline captions. Parsed transcripts say "und" when they cannot tell."""
+    detected = transcript.get("language")
+    if detected and detected != "und":
+        return detected
+    return config.get("language") or "en"
 
 
 def cmd_process(args):
@@ -1668,6 +1718,7 @@ def cmd_process(args):
         "engine": result.get("engine") or cache_key["engine"],
         "model": result.get("model_size") or cache_key["model_size"],
     }
+    caption_language = _caption_language(result, config)
 
     # Apply word corrections (Whisper misheard proper nouns, brand names)
     from services.corrections import apply_corrections
@@ -2193,6 +2244,7 @@ def cmd_process(args):
                             result = _render_clip_with_recipe(
                                 generate_clip, clip, config=config, video_path=video_path,
                                 words=words, face_map=face_map, output_dir=output_dir,
+                                previous=results[-1].get("output_path"),
                             )
                             results[-1] = result
                             print(f"         ✓ Re-rendered: {result['file_size_mb']}MB")
@@ -2230,18 +2282,6 @@ def cmd_process(args):
     if not _ai_cli_path:
         print(f"\n  {gray}For titles, descriptions & tags: install Claude Code or Codex CLI{reset}")
 
-    if getattr(args, "json", False):
-        _emit_process_json(
-            json_out=getattr(args, "_json_out", sys.__stdout__),
-            video_path=video_path,
-            output_dir=output_dir,
-            quality=quality,
-            clips=clips,
-            results=results,
-            interrupted=interrupted,
-            transcript=transcript_info,
-        )
-
     # ── Post-render iteration ──
     if _should_enter_post_render_loop(config, interrupted, results):
         if interrupted and not config.get("post_render_review", False):
@@ -2256,6 +2296,26 @@ def cmd_process(args):
             output_dir=output_dir,
             face_map=face_map,
             energy_scores=energy_scores,
+        )
+
+    # After review, so the timelines hold the clips it added or re-rendered.
+    # Review can render clips even when every first render failed.
+    timelines, timelines_error = None, None
+    if getattr(args, "timelines", False) and (success or _rendered_since(output_dir, t0)):
+        timelines, timelines_error = _export_process_timelines(output_dir, caption_language)
+
+    if getattr(args, "json", False):
+        _emit_process_json(
+            json_out=getattr(args, "_json_out", sys.__stdout__),
+            video_path=video_path,
+            output_dir=output_dir,
+            quality=quality,
+            clips=clips,
+            results=results,
+            interrupted=interrupted,
+            transcript=transcript_info,
+            timelines=timelines,
+            timelines_error=timelines_error,
         )
 
 
@@ -2534,9 +2594,11 @@ def _render_settings(config: dict) -> dict:
     }
 
 
-def _render_clip_with_recipe(generate_clip, clip: dict, *, config, video_path, words, face_map, output_dir) -> dict:
+def _render_clip_with_recipe(generate_clip, clip: dict, *, config, video_path, words, face_map, output_dir,
+                             previous=None) -> dict:
     """Render one clip and save the recipe `podcli render` reads to render it
-    again. A recipe that can't be written never fails the render."""
+    again. A recipe that can't be written never fails the render. `previous`
+    is the render this one replaces, which timelines then leave out."""
     from services import clip_recipe
 
     settings = _render_settings(config)
@@ -2561,6 +2623,7 @@ def _render_clip_with_recipe(generate_clip, clip: dict, *, config, video_path, w
             result=result,
             words_path=clip_recipe.snapshot_words(output_dir, words, face_map),
             quality=os.environ.get("PODCLI_QUALITY"),
+            previous=previous,
         ))
     except (OSError, TypeError, ValueError) as e:
         print(f"         ⚠ recipe not saved: {e}")
@@ -2650,6 +2713,7 @@ def _post_render_loop(
                 new_result = _render_clip_with_recipe(
                     generate_clip, clip, config=config, video_path=video_path,
                     words=words, face_map=face_map, output_dir=output_dir,
+                    previous=r["result"].get("output_path"),
                 )
                 r["result"] = new_result
                 ok = True
@@ -4176,6 +4240,28 @@ def cmd_render(args):
         print(f"  ✓ {path}")
 
 
+def cmd_export(args):
+    """Turn a folder of rendered clips into editor timelines (timelines/ beside them)."""
+    from services.timeline_export import TARGETS, export_timelines
+
+    json_out = sys.stdout
+    if args.json:
+        sys.stdout = sys.stderr
+    try:
+        targets = list(TARGETS) if args.to == "all" else [args.to]
+        result = export_timelines(_clean_path(args.folder), targets, language=args.language)
+    except (OSError, ValueError, RuntimeError) as e:
+        if args.json:
+            print(json.dumps({"ok": False, "error": str(e)}), file=json_out, flush=True)
+        else:
+            print(f"  ✗ {e}")
+        sys.exit(1)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False), file=json_out, flush=True)
+        return
+    _print_timelines(result)
+
+
 def cmd_clips(args):
     """Browse and edit saved clips (.podcli/history/clips.json)."""
     from services.clips_history import (
@@ -5447,6 +5533,8 @@ def main():
     proc.add_argument("--post-review", action="store_true", help="Open the post-render review loop after export")
     proc.add_argument("--json", action="store_true",
                       help="Emit one JSON object to stdout (clip paths, durations, scores, titles, captions); logs go to stderr")
+    proc.add_argument("--timelines", action="store_true",
+                      help="Also write Resolve, Final Cut and Premiere timelines into <output>/timelines/")
     proc.add_argument("-y", "--yes", action="store_true",
                       help="Do not prompt; render every suggested clip")
     proc.add_argument("-q", "--quiet", action="store_true",
@@ -5828,6 +5916,13 @@ def main():
     render_p.add_argument("-o", "--output", help="Output directory (default: next to the previous version)")
     render_p.add_argument("--json", action="store_true", help="Write one JSON object to stdout")
 
+    # ── export ──
+    export_p = sub.add_parser("export", help="Turn a folder of rendered clips into Resolve, Final Cut and Premiere timelines")
+    export_p.add_argument("folder", help="The folder process rendered the clips into")
+    export_p.add_argument("--to", choices=["resolve", "fcp", "premiere", "all"], default="all", help="Which editor (default: all)")
+    export_p.add_argument("--language", default="en", help="Caption language code for Final Cut and Resolve (default: en)")
+    export_p.add_argument("--json", action="store_true", help="Write one JSON object to stdout")
+
     # ── bake-thumbnail ──
     bt = sub.add_parser("bake-thumbnail", help="Composite a thumbnail PNG into a clip as an opening card")
     bt.add_argument("clip", help="Rendered clip (.mp4) to modify in place")
@@ -5910,6 +6005,8 @@ def main():
     )
 
     args = parser.parse_args()
+    if args.command == "process" and getattr(args, "cloud", False) and getattr(args, "timelines", False):
+        proc.error("--timelines needs a local render. After the cloud render, run `podcli export <folder>` on its clips.")
 
     if getattr(args, "yes", False) or getattr(args, "json", False):
         os.environ["PODCLI_YES"] = "1"
@@ -5979,6 +6076,8 @@ def main():
         cmd_clips(args)
     elif args.command == "render":
         cmd_render(args)
+    elif args.command == "export":
+        cmd_export(args)
     elif args.command == "youtube":
         cmd_youtube(args)
     elif args.command == "config":

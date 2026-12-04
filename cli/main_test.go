@@ -39,6 +39,9 @@ func TestWantsRuntimeSkipsHelp(t *testing.T) {
 	if !wantsRuntime([]string{"render", "clip.recipe.json"}) {
 		t.Fatal("render should provision")
 	}
+	if !wantsRuntime([]string{"export", "clips", "--to", "all"}) {
+		t.Fatal("export should provision")
+	}
 	if wantsRuntime([]string{"process", "--help"}) {
 		t.Fatal("process --help must not provision")
 	}

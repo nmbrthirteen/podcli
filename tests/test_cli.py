@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 
@@ -75,6 +76,9 @@ class CliTranscriptTests(unittest.TestCase):
         use_cache=False,
         generated_extra=None,
         no_speakers=False,
+        args_extra=None,
+        extra_patches=(),
+        post_render=False,
     ):
         """Run cmd_process with --transcript and return the generate_clip mock."""
         clip = {
@@ -101,6 +105,8 @@ class CliTranscriptTests(unittest.TestCase):
             args = _process_args(video_path, None if use_cache else transcript_path, output_dir)
             args.no_cache = not use_cache
             args.no_speakers = no_speakers
+            for key, value in (args_extra or {}).items():
+                setattr(args, key, value)
             out = io.StringIO()
 
             with (
@@ -123,7 +129,7 @@ class CliTranscriptTests(unittest.TestCase):
                 mock.patch.object(cli_mod, "_suggest_clips", return_value=[clip]),
                 mock.patch.object(cli_mod, "_review_clips", return_value=[clip]),
                 mock.patch.object(
-                    cli_mod, "_should_enter_post_render_loop", return_value=False
+                    cli_mod, "_should_enter_post_render_loop", return_value=post_render
                 ),
                 mock.patch(
                     "services.clip_generator.generate_clip",
@@ -131,7 +137,10 @@ class CliTranscriptTests(unittest.TestCase):
                 ) as generate_clip,
                 mock.patch.dict(os.environ),
                 contextlib.redirect_stdout(out),
+                contextlib.ExitStack() as extras,
             ):
+                for patch in extra_patches:
+                    extras.enter_context(patch)
                 os.environ.pop("NO_COLOR", None)
                 os.environ.pop("PODCLI_ENGINE", None)
                 cli_mod.cmd_process(args)
@@ -214,6 +223,78 @@ class CliTranscriptTests(unittest.TestCase):
         )
 
         self.assertIn("Crop used: 1 speaker", self.stdout)
+
+    def _run_with_timelines(self, export, *, json_mode=False, post_render=False, loop=None):
+        err = io.StringIO()
+        self._run_process(
+            SRT,
+            args_extra={"timelines": True, "json": json_mode},
+            post_render=post_render,
+            extra_patches=[
+                mock.patch("services.timeline_export.export_timelines", export),
+                mock.patch.object(cli_mod, "_post_render_loop", loop or mock.Mock()),
+                contextlib.redirect_stderr(err),
+            ],
+        )
+        return err.getvalue()
+
+    def _timelines_result(self, **extra):
+        return {"ok": True, "timelines": {"fcp": "/x/timelines/Ep.fcpxml"}, "premiere_captions": [],
+                "sequences": [], "skipped": [], **extra}
+
+    def test_process_timelines_follow_the_post_render_review(self):
+        calls = []
+        export = mock.Mock(side_effect=lambda *a, **k: calls.append("export") or self._timelines_result())
+        loop = mock.Mock(side_effect=lambda **k: calls.append("review"))
+
+        self._run_with_timelines(export, post_render=True, loop=loop)
+
+        self.assertEqual(calls, ["review", "export"])
+
+    def test_rendered_since_sees_a_recipe_written_during_review(self):
+        with tempfile.TemporaryDirectory() as folder:
+            old = Path(folder, "Old_short.recipe.json")
+            old.write_text("{}")
+            os.utime(old, (1000, 1000))
+            self.assertFalse(cli_mod._rendered_since(folder, 2000))
+            Path(folder, "New_short.recipe.json").write_text("{}")
+            self.assertTrue(cli_mod._rendered_since(folder, 2000))
+
+    def test_process_timelines_report_skipped_clips_and_warnings(self):
+        result = self._timelines_result(
+            sequences=[{"title": "Big answer", "warning": "the timeline runs 11.50s"}],
+            skipped=[{"recipe": "/x/Gone_short.recipe.json", "reason": "the rendered clip is missing"}],
+        )
+
+        err = self._run_with_timelines(mock.Mock(return_value=result))
+
+        self.assertIn("Skipped Gone_short.recipe.json: the rendered clip is missing", err)
+        self.assertIn("Big answer: the timeline runs 11.50s", err)
+
+    def test_process_json_names_a_timeline_failure_and_keeps_the_clips(self):
+        self._run_with_timelines(mock.Mock(side_effect=ValueError("disk full")), json_mode=True)
+
+        payload = json.loads(self.stdout.strip().splitlines()[-1])
+        self.assertTrue(payload["ok"])
+        self.assertEqual(len(payload["clips"]), 1)
+        self.assertEqual(payload["timelines_error"], "disk full")
+        self.assertNotIn("timelines", payload)
+
+    def test_process_rejects_cloud_with_timelines(self):
+        err = io.StringIO()
+        with (
+            mock.patch.object(sys, "argv", ["podcli", "process", "ep.mp4", "--cloud", "--timelines"]),
+            mock.patch.object(cli_mod, "cmd_process") as cmd_process,
+            mock.patch.object(cli_mod, "_auto_migrate_cli"),
+            mock.patch.dict(os.environ, {"PODCLI_NO_ONBOARDING": "1"}),
+            contextlib.redirect_stderr(err),
+            self.assertRaises(SystemExit) as exit_info,
+        ):
+            cli_mod.main()
+
+        self.assertEqual(exit_info.exception.code, 2)
+        cmd_process.assert_not_called()
+        self.assertIn("podcli export <folder>", err.getvalue())
 
 
 if __name__ == "__main__":

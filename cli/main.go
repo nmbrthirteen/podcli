@@ -4,7 +4,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +14,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"podcli/internal/backend"
 	"podcli/internal/config"
@@ -105,7 +108,7 @@ func wantsRuntime(args []string) bool {
 		return true
 	}
 	switch args[0] {
-	case "process", "render", "transcribe", "studio", "multicam", "auto", "ui", "webui":
+	case "process", "render", "export", "transcribe", "studio", "multicam", "auto", "ui", "webui":
 		return true
 	}
 	return false
@@ -505,8 +508,10 @@ func setup(args []string) int {
 		fmt.Fprintf(os.Stderr, "  setup:   could not record completion (%v)\n", err)
 	}
 	if engine.MCPServer() != "" {
-		if mcpRegisteredToSelf() {
+		if state := claudeMCPState(); state == mcpRegistered {
 			fmt.Printf("  mcp:     already registered with Claude Code\n")
+		} else if state == mcpUnknown {
+			fmt.Fprintf(os.Stderr, "  mcp:     Claude Code didn't answer in time, so its registration was left as is\n")
 		} else if _, err := exec.LookPath("claude"); err != nil {
 			// Claude MCP registration is optional; Codex users do not need this.
 		} else if err := registerMCPServer(); err != nil {
@@ -515,8 +520,10 @@ func setup(args []string) int {
 			fmt.Printf("  mcp:     registered with Claude Code\n")
 		}
 
-		if codexMCPRegisteredToSelf() {
+		if state := codexMCPState(); state == mcpRegistered {
 			fmt.Printf("  mcp:     already registered with Codex\n")
+		} else if state == mcpUnknown {
+			fmt.Fprintf(os.Stderr, "  mcp:     Codex didn't answer in time, so its registration was left as is\n")
 		} else if _, err := exec.LookPath("codex"); err != nil {
 			// Codex MCP registration is optional; Claude users do not need this.
 		} else if err := registerCodexMCPServer(); err != nil {
@@ -547,17 +554,49 @@ func registerMCPServer() error {
 	return nil
 }
 
-func mcpRegisteredToSelf() bool {
+type mcpState int
+
+const (
+	mcpMissing mcpState = iota
+	mcpRegistered
+	// mcpUnknown means the agent CLI didn't answer in time. Setup must not
+	// re-register then, because Claude's re-register removes the entry first.
+	mcpUnknown
+)
+
+func claudeMCPState() mcpState {
 	claude, err := exec.LookPath("claude")
 	if err != nil {
-		return false
+		return mcpMissing
 	}
 	self, err := os.Executable()
 	if err != nil {
-		return false
+		return mcpMissing
 	}
-	out, err := exec.Command(claude, "mcp", "get", "podcli").CombinedOutput()
-	return err == nil && strings.Contains(string(out), self)
+	return mcpGetState(claude, self)
+}
+
+// mcpProbeTimeout bounds one `mcp get` call. A CLI that blocks (a locked
+// keychain, a slow health check) would otherwise hang doctor and every app
+// waiting on it.
+var mcpProbeTimeout = 10 * time.Second
+
+// mcpGetState asks an agent CLI for its podcli entry.
+func mcpGetState(cli, self string) mcpState {
+	ctx, cancel := context.WithTimeout(context.Background(), mcpProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, cli, "mcp", "get", "podcli")
+	cmd.WaitDelay = time.Second
+	out, err := cmd.CombinedOutput()
+	// ErrWaitDelay: the CLI exited but a child kept the pipe open, so the
+	// output may be cut short.
+	if ctx.Err() != nil || errors.Is(err, exec.ErrWaitDelay) {
+		return mcpUnknown
+	}
+	if err == nil && strings.Contains(string(out), self) {
+		return mcpRegistered
+	}
+	return mcpMissing
 }
 
 // registerCodexMCPServer points Codex at this binary's `mcp` command. Unlike
@@ -578,17 +617,16 @@ func registerCodexMCPServer() error {
 	return nil
 }
 
-func codexMCPRegisteredToSelf() bool {
+func codexMCPState() mcpState {
 	codex, err := exec.LookPath("codex")
 	if err != nil {
-		return false
+		return mcpMissing
 	}
 	self, err := os.Executable()
 	if err != nil {
-		return false
+		return mcpMissing
 	}
-	out, err := exec.Command(codex, "mcp", "get", "podcli").CombinedOutput()
-	return err == nil && strings.Contains(string(out), self)
+	return mcpGetState(codex, self)
 }
 
 func mcpInstall() int {
@@ -1003,22 +1041,33 @@ func modelChecks() []doctorCheck {
 func mcpRegistrationChecks() []doctorCheck {
 	var checks []doctorCheck
 	if _, err := exec.LookPath("claude"); err == nil {
-		ok := mcpRegisteredToSelf()
+		state := claudeMCPState()
 		checks = append(checks, doctorCheck{
 			Name:   "mcp registration (Claude)",
-			OK:     ok,
-			Detail: pick(ok, "registered", "not registered for this folder - run `podcli mcp install` here"),
+			OK:     state == mcpRegistered,
+			Detail: mcpDetail(state, "not registered for this folder - run `podcli mcp install` here"),
 		})
 	}
 	if _, err := exec.LookPath("codex"); err == nil {
-		ok := codexMCPRegisteredToSelf()
+		state := codexMCPState()
 		checks = append(checks, doctorCheck{
 			Name:   "mcp registration (Codex)",
-			OK:     ok,
-			Detail: pick(ok, "registered", "not registered - run `podcli mcp install`"),
+			OK:     state == mcpRegistered,
+			Detail: mcpDetail(state, "not registered - run `podcli mcp install`"),
 		})
 	}
 	return levelRegistrationChecks(checks)
+}
+
+func mcpDetail(state mcpState, missing string) string {
+	switch state {
+	case mcpRegistered:
+		return "registered"
+	case mcpUnknown:
+		return "didn't answer within 10 seconds"
+	default:
+		return missing
+	}
 }
 
 func pick(cond bool, ifTrue, ifFalse string) string {
@@ -1202,6 +1251,7 @@ Engine commands (routed to the processing backend):
   studio <video>       Cut a fragment + intro/outro bookends
   multicam <folder>    Sync every camera and mic, auto-cut to the speaker, render the episode
   render <recipe>      Render a new version of one clip with changes (--set caption_style=karaoke)
+  export <folder>      Turn rendered clips into Resolve, Final Cut and Premiere timelines (--to, --json)
   clips                Browse and edit saved clips
   thumbnails           Generate thumbnails
   knowledge | presets | assets | youtube | config | cache | info

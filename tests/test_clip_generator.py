@@ -633,7 +633,8 @@ class SnapToSentenceStartTests(unittest.TestCase):
         words = _run_on(20)
         words[8] = _word("w8.", 4.0, 4.5, "A")
         start = cg._snap_to_sentence_start(words, 7.1, 20.0)
-        self.assertAlmostEqual(start, 4.42, places=3)
+        # The head pad stops at the previous word, which ends right at 4.5.
+        self.assertAlmostEqual(start, 4.5, places=3)
 
     def test_speaker_change_stops_the_forward_search(self):
         words = _run_on(20) + [_word("Right.", 10.0, 10.5, "B")]
@@ -643,7 +644,7 @@ class SnapToSentenceStartTests(unittest.TestCase):
         words = _run_on(20)
         words[18] = _word("w18.", 9.0, 9.5, "A")
         start = cg._snap_to_sentence_start(words, 7.1, 20.0)
-        self.assertAlmostEqual(start, 9.42, places=3)
+        self.assertAlmostEqual(start, 9.5, places=3)
 
     def test_forward_search_is_capped_at_three_seconds(self):
         words = _run_on(30)
@@ -692,7 +693,8 @@ class SnapToSentenceEndTests(unittest.TestCase):
         words = _run_on(12)
         words[10] = _word("w10.", 5.0, 5.5, "A")
         end = cg._snap_to_sentence_end(words, 0.0, 0.5)
-        self.assertAlmostEqual(end, 5.65, places=3)
+        # w11 starts where w10 ends, so no tail pad fits and w10 stays whole.
+        self.assertAlmostEqual(end, 5.5, places=3)
 
     def test_extension_stops_beyond_five_seconds(self):
         words = _run_on(14)
@@ -711,6 +713,196 @@ class SnapToSentenceEndTests(unittest.TestCase):
         self.assertEqual(cg._snap_to_sentence_end(_two_sentences(), 50.0, 60.0), 60.0)
 
 
+class CleanClipEdgeTests(unittest.TestCase):
+    """Edge cases taken from a real episode's clips."""
+
+    def test_end_pad_stops_before_the_next_word(self):
+        words = [
+            _word("is", 156.47, 156.59),
+            _word("extraordinary.", 156.59, 157.59),
+            _word("And", 157.64, 157.76),
+            _word("the", 157.76, 157.92),
+        ]
+        end = cg._snap_to_sentence_end(words, 150.0, 157.6)
+        self.assertAlmostEqual(end, 157.62, places=3)
+        self.assertLess(end, words[2]["start"])
+
+    def test_end_pad_is_full_when_the_next_word_is_far(self):
+        words = [_word("it.", 10.0, 10.5), _word("Next", 12.0, 12.3)]
+        self.assertAlmostEqual(cg._snap_to_sentence_end(words, 0.0, 10.4), 10.65, places=3)
+
+    def test_start_skips_a_laughter_tag_after_a_trailing_ellipsis(self):
+        words = [
+            _word("No,", 221.60, 221.65),
+            _word("the...", 221.65, 221.70),
+            _word("[Laughter]", 221.70, 224.60),
+            _word("I", 224.60, 224.67),
+            _word("had", 224.68, 224.90),
+            _word("a", 224.90, 224.97),
+            _word("great", 224.97, 225.33),
+        ]
+        start = cg._snap_to_sentence_start(words, 224.6, 252.0)
+        self.assertEqual(start, 224.6)
+
+    def test_trailing_ellipsis_does_not_end_a_sentence(self):
+        words = [
+            _word("Well,", 10.0, 10.3),
+            _word("so...", 10.3, 10.6),
+            _word("we", 10.6, 10.8),
+            _word("went", 10.8, 11.1),
+        ]
+        self.assertAlmostEqual(cg._snap_to_sentence_start(words, 10.7, 20.0), 9.92, places=3)
+
+    def test_start_inside_a_tag_moves_to_the_first_spoken_word(self):
+        words = [
+            _word("minute.", 249.03, 249.60),
+            _word("[Laughter]", 249.64, 257.60),
+            _word("When", 257.70, 257.90),
+            _word("my", 257.90, 258.05),
+        ]
+        self.assertAlmostEqual(cg._snap_to_sentence_start(words, 252.0, 270.0), 257.62, places=3)
+
+    def test_leading_silence_over_the_limit_is_cut(self):
+        words = [_word("done.", 1.0, 2.0), _word("Hello", 3.0, 3.4), _word("there", 3.4, 3.8)]
+        self.assertAlmostEqual(cg._snap_to_sentence_start(words, 2.3, 10.0), 2.92, places=3)
+
+    def test_a_stretched_false_start_is_not_an_opening(self):
+        # Whisper stretched "When..." over 4 s of laughter before the restart.
+        words = [
+            _word("minute.", 248.96, 249.62),
+            _word("When...", 257.86, 261.58),
+            _word("When", 261.58, 261.84),
+            _word("my", 261.84, 262.00),
+            _word("son", 262.14, 262.38),
+        ]
+        self.assertAlmostEqual(cg._snap_to_sentence_start(words, 261.6, 280.0), 261.58, places=3)
+
+    def test_start_in_the_tail_of_a_sentence_opens_on_the_next_one(self):
+        words = [
+            _word("a", 184.10, 184.18),
+            _word("talent.", 184.34, 184.72),
+            _word("And", 185.44, 185.60),
+            _word("my", 185.60, 185.73),
+        ]
+        self.assertAlmostEqual(cg._snap_to_sentence_start(words, 184.6, 214.0), 185.36, places=3)
+
+    def test_start_clears_the_tail_of_the_previous_word(self):
+        words = [
+            _word("done.", 9.0, 10.3),
+            _word("So", 10.4, 10.6),
+            _word("then", 10.6, 11.0),
+        ]
+        self.assertAlmostEqual(cg._snap_to_sentence_start(words, 10.1, 20.0), 10.32, places=3)
+
+    def test_end_inside_the_next_word_is_pulled_back_to_the_last_word(self):
+        words = [
+            _word("extraordinary.", 156.59, 157.59),
+            _word("And", 157.55, 157.76),
+            _word("the", 157.76, 157.92),
+        ]
+        self.assertAlmostEqual(cg._snap_to_sentence_end(words, 150.0, 157.6), 157.59, places=3)
+
+    def test_end_never_cuts_into_the_last_word(self):
+        words = [_word("done.", 5.0, 5.5), _word("Next", 5.5, 5.9)]
+        self.assertAlmostEqual(cg._snap_to_sentence_end(words, 0.0, 5.4), 5.5, places=3)
+
+    def test_end_ignores_a_trailing_tag(self):
+        words = [
+            _word("a", 248.98, 249.03),
+            _word('minute."', 249.03, 249.60),
+            _word("[Laughter]", 249.64, 257.60),
+            _word("When...", 257.60, 261.60),
+        ]
+        self.assertEqual(cg._snap_to_sentence_end(words, 224.6, 252.0), 252.0)
+
+
+class TailPhraseTests(unittest.TestCase):
+    def _dinner_party(self):
+        return [
+            _word("deep", 119.58, 119.75),
+            _word("with", 119.78, 119.86),
+            _word("people.", 120.12, 120.44),
+            _word("Am", 120.44, 120.52),
+            _word("I", 120.52, 120.61),
+            _word("right?", 120.76, 121.50),
+            _word("Like", 121.56, 121.76),
+            _word("religion", 122.00, 122.48),
+            _word("and", 122.48, 122.75),
+            _word("money", 122.84, 123.10),
+            _word("and", 124.18, 124.32),
+            _word("other", 124.32, 124.54),
+            _word("things.", 124.54, 125.38),
+        ]
+
+    def test_short_question_is_taken_with_its_answer(self):
+        end = cg._snap_to_sentence_end(self._dinner_party(), 100.0, 120.4, max_end=140.0)
+        self.assertAlmostEqual(end, 123.25, places=3)
+
+    def test_without_room_the_end_stays_on_the_finished_sentence(self):
+        end = cg._snap_to_sentence_end(self._dinner_party(), 100.0, 120.4, max_end=122.0)
+        self.assertAlmostEqual(end, 120.44, places=3)
+
+    def test_without_max_end_there_is_no_tail(self):
+        end = cg._snap_to_sentence_end(self._dinner_party(), 100.0, 120.4)
+        self.assertAlmostEqual(end, 120.44, places=3)
+
+    def test_a_long_answer_to_the_question_is_left_out(self):
+        words = self._dinner_party()[:6] + [
+            _word(f"w{i}", 121.56 + i * 0.3, 121.86 + i * 0.3) for i in range(20)
+        ] + [_word("done.", 127.56, 128.0)]
+        end = cg._snap_to_sentence_end(words, 100.0, 120.4, max_end=200.0)
+        self.assertAlmostEqual(end, 120.44, places=3)
+
+    def test_a_long_next_sentence_is_left_out(self):
+        words = [
+            _word("extraordinary.", 156.80, 157.62),
+            _word("And", 157.62, 157.72),
+        ] + [_word(f"w{i}", 157.72 + i * 0.3, 158.02 + i * 0.3) for i in range(12)]
+        end = cg._snap_to_sentence_end(words, 150.0, 157.6, max_end=200.0)
+        self.assertAlmostEqual(end, 157.62, places=3)
+
+    def test_short_closing_statement_is_taken(self):
+        words = [
+            _word("works.", 10.0, 10.5),
+            _word("Every", 10.55, 10.8),
+            _word("time.", 10.8, 11.2),
+            _word("Next", 12.5, 12.8),
+        ]
+        end = cg._snap_to_sentence_end(words, 0.0, 10.4, max_end=30.0)
+        self.assertAlmostEqual(end, 11.35, places=3)
+
+    def test_a_pause_before_the_phrase_ends_the_clip(self):
+        words = [
+            _word("works.", 10.0, 10.5),
+            _word("Every", 10.9, 11.1),
+            _word("time.", 11.1, 11.4),
+        ]
+        end = cg._snap_to_sentence_end(words, 0.0, 10.4, max_end=30.0)
+        self.assertAlmostEqual(end, 10.65, places=3)
+
+
+class SentenceEndLimitTests(unittest.TestCase):
+    def _run_up_to(self, count, last_word):
+        words = [_word(f"w{i}", 55.0 + i * 0.5, 55.5 + i * 0.5, "A") for i in range(count)]
+        return words + [last_word]
+
+    def test_a_completion_past_max_end_keeps_the_requested_end(self):
+        words = self._run_up_to(11, _word("end.", 60.5, 61.0, "A"))
+        self.assertEqual(cg._snap_to_sentence_end(words, 30.0, 59.0, max_end=60.0), 59.0)
+
+    def test_the_tail_pad_of_a_completion_stops_at_max_end(self):
+        words = self._run_up_to(9, _word("end.", 59.5, 59.95, "A"))
+        self.assertAlmostEqual(cg._snap_to_sentence_end(words, 30.0, 59.0, max_end=60.0), 60.0, places=3)
+
+    def test_a_pause_boundary_past_max_end_keeps_the_requested_end(self):
+        words = [_word("so", 58.5, 59.0, "A"), _word("then", 59.0, 60.4, "A"), _word("Next", 61.2, 61.5, "A")]
+        self.assertEqual(cg._snap_to_sentence_end(words, 30.0, 59.0, max_end=60.0), 59.0)
+
+    def test_the_pad_after_a_finished_sentence_stops_at_max_end(self):
+        words = [_word("works.", 59.5, 59.95, "A"), _word("Next", 62.0, 62.3, "B")]
+        self.assertAlmostEqual(cg._snap_to_sentence_end(words, 30.0, 59.9, max_end=60.0), 60.0, places=3)
+
+
 class SentenceSnapRangeTests(unittest.TestCase):
     def test_a_snapped_end_past_the_source_is_clamped(self):
         words = _two_sentences()
@@ -718,6 +910,42 @@ class SentenceSnapRangeTests(unittest.TestCase):
         bounded, _ = cg._bound_range_to_source(0.0, end, None, source_duration=4.05)
         self.assertAlmostEqual(end, 4.15, places=3)
         self.assertEqual(bounded, 4.05)
+
+
+class TighteningRevertTests(unittest.TestCase):
+    """Laughter is no longer a word, so tightening can cut most of a clip.
+    The revert must keep the snapped edges, not the raw requested range."""
+
+    class _Stop(Exception):
+        pass
+
+    def _cut_range(self, words, keep_segments):
+        cut = mock.Mock(side_effect=self._Stop())
+        with tempfile.TemporaryDirectory() as td:
+            video = os.path.join(td, "ep.mp4")
+            with open(video, "wb") as fh:
+                fh.write(b"x")
+            with mock.patch.object(cg, "_get_media_duration", return_value=100.0), \
+                 mock.patch.object(cg, "probe_has_audio_stream", return_value=True), \
+                 mock.patch("services.audiogram.is_audio_only", return_value=False), \
+                 mock.patch.object(cg, "cut_segment", cut):
+                with self.assertRaises(self._Stop):
+                    cg.generate_clip(
+                        video_path=video, start_second=keep_segments[0]["start"],
+                        end_second=keep_segments[-1]["end"], transcript_words=words,
+                        keep_segments=keep_segments, output_dir=td,
+                    )
+        return cut.call_args.args[2], cut.call_args.args[3]
+
+    def test_long_laughter_keeps_the_clean_edges(self):
+        words = [
+            _word("done.", 0.0, 1.0),
+            _word("So", 1.5, 1.8), _word("this", 1.8, 2.2), _word("works.", 2.2, 3.0),
+            _word("And", 12.0, 12.3), _word("more", 12.3, 12.8), _word("here.", 12.8, 13.5),
+        ] + [_word(f"w{i}", 13.5 + i * 0.5, 14.0 + i * 0.5) for i in range(11)] + [_word("end.", 19.0, 19.6)]
+        start, end = self._cut_range(words, [{"start": 0.9, "end": 20.0}])
+        self.assertAlmostEqual(start, 1.42, places=3)
+        self.assertAlmostEqual(end, 20.0, places=3)
 
 
 class SentenceSnapOrderTests(unittest.TestCase):
@@ -889,6 +1117,66 @@ class SidecarsAndCleanVariantTests(unittest.TestCase):
         # Once, shared by the main file and the clean variant.
         self.assertEqual(deliver.call_count, 1)
         self.assertTrue(deliver.call_args.args[0].endswith("cropped.mp4"))
+
+    def test_non_speech_tags_never_reach_the_subtitles(self):
+        from services import clip_generator as cg
+
+        words = [
+            {"word": "hello", "start": 0.2, "end": 0.6, "speaker": None},
+            {"word": "[", "start": 0.6, "end": 0.7, "speaker": None},
+            {"word": "Laughter", "start": 0.7, "end": 1.2, "speaker": None},
+            {"word": "]", "start": 1.2, "end": 1.3, "speaker": None},
+            {"word": "(applause)", "start": 1.3, "end": 1.5, "speaker": None},
+            {"word": "world.", "start": 1.5, "end": 1.9, "speaker": None},
+        ]
+        result = cg.generate_clip(
+            video_path=self.src,
+            start_second=0,
+            end_second=2.5,
+            caption_style="subtle",
+            crop_strategy="center",
+            transcript_words=words,
+            title="tag_test",
+            output_dir=os.path.join(self.tmpdir, "out_tags"),
+            captions=False,
+            write_subtitles=True,
+            clean_fillers=False,
+        )
+        with open(result["srt_path"], encoding="utf-8") as f:
+            srt_text = f.read()
+        self.assertIn("hello world.", srt_text)
+        for tag in ("[", "]", "Laughter", "applause"):
+            self.assertNotIn(tag, srt_text)
+
+    def test_a_tag_split_across_the_clip_start_never_reaches_the_subtitles(self):
+        from services import clip_generator as cg
+
+        words = [
+            {"word": "[", "start": 0.6, "end": 0.7, "speaker": None},
+            {"word": "Laughter", "start": 0.7, "end": 1.2, "speaker": None},
+            {"word": "]", "start": 1.2, "end": 1.3, "speaker": None},
+            {"word": "hello", "start": 1.3, "end": 1.7, "speaker": None},
+            {"word": "world.", "start": 1.7, "end": 2.1, "speaker": None},
+        ]
+        result = cg.generate_clip(
+            video_path=self.src,
+            start_second=0.8,
+            end_second=2.5,
+            caption_style="subtle",
+            crop_strategy="center",
+            transcript_words=words,
+            title="split_tag_test",
+            output_dir=os.path.join(self.tmpdir, "out_split_tag"),
+            captions=False,
+            write_subtitles=True,
+            clean_fillers=False,
+            trim_opening=False,
+        )
+        with open(result["srt_path"], encoding="utf-8") as f:
+            srt_text = f.read()
+        self.assertIn("hello world.", srt_text)
+        for tag in ("]", "Laughter"):
+            self.assertNotIn(tag, srt_text)
 
     def test_duration_is_content_length_not_the_file_with_intro_included(self):
         from services import clip_generator as cg
