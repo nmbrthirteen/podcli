@@ -1026,7 +1026,8 @@ def render_inset(
     if seats is None and not wide_pieces:
         return None
 
-    if seats is not None and not wide_pieces:
+    # Seats pick the main person even with a wide camera, which only fills the inset.
+    if seats is not None:
         seated = seat_faces(detections, seats)
         runs, decided_by = _active_runs(seated, src_w, duration, transcript_words, clip_start, face_map, seats)
         main_faces = [(t, held[seat_at(runs, t)]) for t, held in seated]
@@ -1062,11 +1063,11 @@ def render_inset(
     main = Person(main_w, main_h, main_y, path_expr(main_keys, duration, max(0, (src_w - main_w) // 2)), main_keys)
     scale = width / main_w
 
-    def corner_for(seat: int) -> str:
-        faces_of = [f for t, f in main_faces if f is not None and seat_at(runs, t) == seat]
-        yaws = [f["yaw"] for f in faces_of if f.get("yaw") is not None]
-        offsets = [f["cx"] - (_keyframe_x(main_keys, t) + main_w / 2.0) for t, f in main_faces
-                   if f is not None and seat_at(runs, t) == seat]
+    def corner_for(seat: Optional[int]) -> str:
+        """The inset corner for one seat's runs, or for every run when seat is None."""
+        rel = [(t, f) for t, f in main_faces if f is not None and seat in (None, seat_at(runs, t))]
+        yaws = [f["yaw"] for _, f in rel if f.get("yaw") is not None]
+        offsets = [f["cx"] - (_keyframe_x(main_keys, t) + main_w / 2.0) for t, f in rel]
         return inset_corner(_median_or(yaws, 0.0) if yaws else None, _median_or(offsets, 0.0))
 
     def shift_for(seat: int, pip: Box) -> int:
@@ -1096,7 +1097,7 @@ def render_inset(
     shifts: list[int] = []
 
     if pip_wide:
-        box = inset_box(width, height, corner_for(0), p_aspect, logo_corner, logo_scale)
+        box = inset_box(width, height, corner_for(None), p_aspect, logo_corner, logo_scale)
         n = len(wide_pieces)
         inputs += piece_inputs(wide_pieces) + _mask_inputs(box, folder, duration, fps)
         from services.video_processor import _scale
@@ -1108,7 +1109,7 @@ def render_inset(
             f"[{1 + n}:v]", f"[{2 + n}:v]", "pip0",
         )
         overlays.append(("pip0", box, None))
-        shifts.append(shift_for(0, box))
+        shifts.extend(shift_for(seat, box) for _, _, seat in runs)
     else:
         faces_by_seat = [[(t, held[k]) for t, held in seated] for k in (0, 1)]
         heights = [f["fh"] for _, held in seated for f in held if f is not None]

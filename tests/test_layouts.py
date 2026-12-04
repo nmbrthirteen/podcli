@@ -356,6 +356,32 @@ class PipEnableTests(unittest.TestCase):
         self.assertTrue(shows(L.pip_enable(self.RUNS, 1), 10.0))
 
 
+class WideInsetTests(unittest.TestCase):
+    def render(self, detections, duration):
+        from services import video_processor as vp
+
+        report = {}
+        with mock.patch.object(L, "_source_dims", return_value=(1920, 1080)), \
+             mock.patch.object(L, "_fps", return_value=30.0), \
+             mock.patch.object(L, "_mask_inputs", return_value=[]), \
+             mock.patch.object(vp, "_scale", return_value="scale=10:10"), \
+             mock.patch.object(L, "_encode", return_value="out.mp4") as encode:
+            L.render_inset("in.mp4", "out.mp4", (1080, 1920), detections, duration, report,
+                           cameras={"wide": [L.Piece("wide.mp4", 0.0, duration)]})
+        return report, encode.call_args.args[1]
+
+    def test_two_similar_faces_trading_size_do_not_swap_the_main_person(self):
+        pattern = [[face(400, 120), face(1500, 126)], [face(400, 126), face(1500, 120)]] * 40
+        report, _ = self.render(frames(pattern, step=0.25), 20.0)
+        self.assertEqual(report["layout_used"], "inset")
+        self.assertEqual(report["shot_cuts"], [])
+
+    def test_the_main_person_follows_the_held_active_speaker(self):
+        pattern = [[face(400, 160), face(1500, 100)]] * 40 + [[face(400, 100), face(1500, 160)]] * 40
+        report, graph = self.render(frames(pattern, step=0.25), 20.0)
+        self.assertEqual(len(report["shot_cuts"]), 1)
+        self.assertAlmostEqual(report["shot_cuts"][0], 10.0, delta=0.5)
+
 class InsetMaskTests(unittest.TestCase):
     def frame_count(self, fps, seconds):
         """Frames out of the inset's mask chain over a source of this rate and length."""
