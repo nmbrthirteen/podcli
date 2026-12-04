@@ -213,6 +213,63 @@ def test_reframe_centres_on_the_main_face_and_stays_in_frame(tmp_path):
     assert _reframe({}, split, source, 1080, 1920)[1] == "center"
 
 
+def _bookend_render(tmp_path, monkeypatch, *, rendered_frames, srt, **settings):
+    """A recipe whose 10s body was rendered with bookends, with every probe stubbed."""
+    from services import timeline_export as te
+
+    for name in ("ep.mp4", "intro.mp4", "outro.mp4", "c.mp4"):
+        (tmp_path / name).write_bytes(b"x")
+    (tmp_path / "c.srt").write_text(srt, encoding="utf-8")
+    probes = {
+        "ep.mp4": dict(width=1920, height=1080, fps=30.0, duration_frames=30000, has_audio=True, audio_channels=2),
+        "intro.mp4": dict(width=1080, height=1920, fps=30.0, duration_frames=60, has_audio=True, audio_channels=2),
+        "outro.mp4": dict(width=1080, height=1920, fps=30.0, duration_frames=90, has_audio=True, audio_channels=2),
+        "c.mp4": dict(width=1080, height=1920, fps=30.0, duration_frames=rendered_frames, has_audio=True,
+                      audio_channels=2),
+    }
+    monkeypatch.setattr(te, "probe_media", lambda p: probes[Path(p).name])
+    recipe = {
+        "video": str(tmp_path / "ep.mp4"),
+        "start_second": 100,
+        "end_second": 110,
+        "play_ranges": [{"start": 100.0, "end": 110.0}],
+        "settings": {"format": "vertical", "crop_strategy": "center",
+                     **{k: str(tmp_path / v) if k.endswith("_path") else v for k, v in settings.items()}},
+    }
+    return te.build_sequence(recipe, tmp_path / "c.mp4", words=[], face_map=None)
+
+
+def test_bookend_fade_overlaps_the_intro_and_outro_like_the_render(tmp_path, monkeypatch):
+    # The render: 2s intro, 10s body, 3s outro, 0.5s crossfades, so 14s.
+    # Its captions shift by the intro minus the fade: body 0s lands at 1.5s.
+    seq, info = _bookend_render(
+        tmp_path, monkeypatch, rendered_frames=420,
+        srt="1\n00:00:01,500 --> 00:00:02,500\nfirst words\n",
+        intro_path="intro.mp4", outro_path="outro.mp4", bookend_fade=0.5,
+    )
+    intro, body, outro = seq.pieces
+    assert intro.frames == 45
+    assert seq.captions[0].start_frame == intro.frames
+    assert (body.frames, outro.frames, outro.source_start) == (300, 75, Fraction(1, 2))
+    assert seq.frames == 420
+    assert "warning" not in info
+
+
+def test_bookend_without_fade_keeps_whole_bookends(tmp_path, monkeypatch):
+    seq, info = _bookend_render(
+        tmp_path, monkeypatch, rendered_frames=360, srt="1\n00:00:02,000 --> 00:00:03,000\nfirst\n",
+        intro_path="intro.mp4", bookend_fade=0.0,
+    )
+    assert [p.frames for p in seq.pieces] == [60, 300]
+    assert seq.captions[0].start_frame == 60
+    assert "warning" not in info
+
+
+def test_half_a_second_of_drift_warns(tmp_path, monkeypatch):
+    _, info = _bookend_render(tmp_path, monkeypatch, rendered_frames=315, srt="")
+    assert "the rendered clip 10.50s" in info["warning"]
+
+
 def test_plan_play_ranges_puts_the_hook_first():
     ranges = plan_play_ranges(
         start_second=10.0,

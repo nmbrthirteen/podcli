@@ -133,21 +133,32 @@ def build_sequence(recipe: dict, clip: Path, *, words: list, face_map: Optional[
     )
 
     reframe, reframe_kind = _reframe(settings, face_map, source, out["width"], out["height"])
-    pieces: list[Piece] = []
-    intro = settings.get("intro_path")
-    if intro and os.path.isfile(intro):
-        pieces.append(_whole(_media(Path(intro)), fps))
+    body: list[Piece] = []
     for r in ranges:
         start_frame = round(float(r["start"]) * source.fps)
-        pieces.append(Piece(
+        body.append(Piece(
             media=source,
             source_start=Fraction(start_frame) / fx.fps_fraction(source.fps),
             frames=round((float(r["end"]) - float(r["start"])) * fps),
             reframe=reframe,
         ))
+    pieces = list(body)
+    fade = float(settings.get("bookend_fade") or 0.0)
+    # The render crossfades each bookend into the clip, so the pair overlaps by
+    # the fade. The overlapped part drops from the bookend's side, which keeps
+    # the clip whole and lands it, and its captions, where the render put it.
+    intro = settings.get("intro_path")
+    if intro and os.path.isfile(intro):
+        piece = _whole(_media(Path(intro)), fps)
+        piece.frames -= round(_bookend_overlap(fade, piece.frames / fps, _seconds(pieces, fps)) * fps)
+        pieces.insert(0, piece)
     outro = settings.get("outro_path")
     if outro and os.path.isfile(outro):
-        pieces.append(_whole(_media(Path(outro)), fps))
+        piece = _whole(_media(Path(outro)), fps)
+        cut = round(_bookend_overlap(fade, _seconds(pieces, fps), piece.frames / fps) * fps)
+        piece.source_start += fx.frames_to_seconds(cut, fps)
+        piece.frames -= cut
+        pieces.append(piece)
 
     captions: list[CaptionCue] = []
     srt = clip.with_suffix(".srt")
@@ -181,7 +192,7 @@ def build_sequence(recipe: dict, clip: Path, *, words: list, face_map: Optional[
         "reframe": reframe_kind,
     }
     drift = abs(seq.frames - out["duration_frames"]) / fps
-    if drift > 0.5:
+    if drift >= 0.5:
         info["warning"] = (
             f"the timeline runs {seq.frames / fps:.2f}s and the rendered clip {out['duration_frames'] / fps:.2f}s; "
             "the render may have used settings this recipe does not record"
@@ -205,6 +216,20 @@ def _media(path: Path) -> MediaClip:
 def _whole(media: MediaClip, fps: float) -> Piece:
     frames = round(Fraction(media.duration_frames) / fx.fps_fraction(media.fps) * fx.fps_fraction(fps))
     return Piece(media=media, source_start=Fraction(0), frames=frames)
+
+
+def _seconds(pieces: list[Piece], fps: float) -> float:
+    return sum(p.frames for p in pieces) / fps
+
+
+def _bookend_overlap(fade: float, first: float, second: float) -> float:
+    """Seconds concat_outro crossfades when it joins `first` to `second`, clamped the way it clamps."""
+    if fade <= 0:
+        return 0.0
+    overlap = min(fade, max(0.05, first - 0.05))
+    if second > 0:
+        overlap = min(overlap, max(0.05, second - 0.05))
+    return overlap if first - overlap >= 0.05 and overlap >= 0.05 else 0.0
 
 
 def _reframe(settings: dict, face_map: Optional[dict], source: MediaClip, width: int, height: int) -> tuple[Reframe, str]:
