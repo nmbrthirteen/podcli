@@ -393,6 +393,18 @@ def test_export_cli_json_error(tmp_path, monkeypatch, capsys):
     assert "No rendered clips" in payload["error"]
 
 
+@needs_ffmpeg
+def test_missing_source_and_words_file_is_named(run_folder):
+    folder, episode = run_folder
+    recipe_path = folder / "First_short-2.recipe.json"
+    recipe = json.loads(recipe_path.read_text())
+    recipe["words"] = str(folder / "gone.words.json")
+    recipe_path.write_text(json.dumps(recipe))
+    episode.unlink()
+    with pytest.raises(ValueError, match="First_short-2.recipe.json: the source episode is missing"):
+        export_timelines(str(folder), ["fcp"])
+
+
 def test_process_json_carries_timelines():
     import io
 

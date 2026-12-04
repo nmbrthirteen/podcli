@@ -96,6 +96,7 @@ def load_sequences(root: Path) -> tuple[list[ShortSequence], list[dict], list[di
             skipped.append({"recipe": str(path), "reason": "the rendered clip is missing"})
             continue
         try:
+            _source_path(recipe)
             words, face_map = clip_recipe.load_words(recipe)
             seq, info = build_sequence(recipe, clip, words=words, face_map=face_map)
         except (OSError, ValueError, RuntimeError) as e:
@@ -112,9 +113,7 @@ def build_sequence(recipe: dict, clip: Path, *, words: list, face_map: Optional[
     from services.transcript_parser import srt_blocks
 
     settings = recipe.get("settings") or {}
-    source_path = Path(recipe["video"])
-    if not source_path.is_file():
-        raise ValueError(f"the source episode is missing: {source_path}")
+    source_path = _source_path(recipe)
     out = probe_media(clip)
     source = _media(source_path)
     if not source.width:
@@ -133,16 +132,15 @@ def build_sequence(recipe: dict, clip: Path, *, words: list, face_map: Optional[
     )
 
     reframe, reframe_kind = _reframe(settings, face_map, source, out["width"], out["height"])
-    body: list[Piece] = []
+    pieces: list[Piece] = []
     for r in ranges:
         start_frame = round(float(r["start"]) * source.fps)
-        body.append(Piece(
+        pieces.append(Piece(
             media=source,
             source_start=Fraction(start_frame) / fx.fps_fraction(source.fps),
             frames=round((float(r["end"]) - float(r["start"])) * fps),
             reframe=reframe,
         ))
-    pieces = list(body)
     fade = float(settings.get("bookend_fade") or 0.0)
     # The render crossfades each bookend into the clip, so the pair overlaps by
     # the fade. The overlapped part drops from the bookend's side, which keeps
@@ -198,6 +196,13 @@ def build_sequence(recipe: dict, clip: Path, *, words: list, face_map: Optional[
             "the render may have used settings this recipe does not record"
         )
     return seq, info
+
+
+def _source_path(recipe: dict) -> Path:
+    path = Path(recipe["video"])
+    if not path.is_file():
+        raise ValueError(f"the source episode is missing: {path}")
+    return path
 
 
 def _media(path: Path) -> MediaClip:
