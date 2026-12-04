@@ -121,13 +121,15 @@ def _merge_tokens(tokens: list[dict]) -> list[dict]:
         if first_token:
             dtw_start = dtw
             first_token = False
-        dtw_last = dtw if dtw is not None else dtw_last
+        # A punctuation token's t_dtw tends to land on the next word.
+        if dtw is not None and any(c.isalnum() for c in raw):
+            dtw_last = dtw
     flush()
     return words
 
 
 def _without_dtw(word: dict) -> dict:
-    return {k: v for k, v in word.items() if k not in ("dtw_start", "dtw_last")}
+    return {k: v for k, v in word.items() if k not in ("dtw_start", "dtw_last", "segment_end")}
 
 
 def _tokens_to_words(tokens: list[dict]) -> list[dict]:
@@ -149,10 +151,21 @@ def _dtw_timed_words(words: list[dict]) -> Optional[list[dict]]:
     def onset(seconds: float) -> float:
         return max(0.0, seconds - _DTW_LAG_SECONDS)
 
+    def word_onset(w: dict) -> float:
+        # DTW can run a segment's last words past the segment's own end. The
+        # offset start stands in when the offsets give the word real width;
+        # zero-width offsets mean whisper squeezed them there instead.
+        start = onset(w["dtw_start"])
+        segment_end = w.get("segment_end")
+        if segment_end is not None and start >= segment_end and w["end"] > w["start"]:
+            return w["start"]
+        return start
+
+    starts = [word_onset(w) for w in words]
     out: list[dict] = []
     prev_start = 0.0
     for i, w in enumerate(words):
-        start = max(onset(w["dtw_start"]), prev_start)
+        start = max(starts[i], prev_start)
         last_token = onset(w["dtw_last"]) if w.get("dtw_last") is not None else start
         spoken = max(
             w["end"] - w["start"],
@@ -161,7 +174,7 @@ def _dtw_timed_words(words: list[dict]) -> Optional[list[dict]]:
         )
         end = start + spoken
         if i + 1 < len(words):
-            end = min(end, max(onset(words[i + 1]["dtw_start"]), start))
+            end = min(end, max(starts[i + 1], start))
         out.append({**_without_dtw(w), "start": start, "end": end})
         prev_start = start
     _widen_short_words(out)
@@ -197,7 +210,9 @@ def _assemble_words(transcription: list[dict]) -> tuple[list[dict], list[dict]]:
     them. Tags keep their offset timing: DTW does not align non-speech."""
     merged: list[dict] = []
     for seg in transcription:
-        merged.extend(_merge_tokens(seg.get("tokens", [])))
+        to = (seg.get("offsets") or {}).get("to")
+        segment_end = to / 1000.0 if isinstance(to, (int, float)) else None
+        merged.extend({**w, "segment_end": segment_end} for w in _merge_tokens(seg.get("tokens", [])))
     speech, non_speech = split_non_speech(merged)
     words = _dtw_timed_words(speech) or [_without_dtw(w) for w in speech]
     return words, non_speech

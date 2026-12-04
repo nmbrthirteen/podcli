@@ -91,6 +91,39 @@ class DtwWordAssemblyTests(unittest.TestCase):
         self.assertEqual(words[1]["start"], 0.4)
 
 
+class DtwSegmentEdgeTests(unittest.TestCase):
+    def test_a_start_past_the_segment_end_falls_back_to_offsets(self):
+        transcription = [
+            {"offsets": {"from": 0, "to": 1000}, "tokens": [
+                _tok(" from", 0, 400, 10),
+                _tok(" LA", 500, 800, 150),
+            ]},
+            {"offsets": {"from": 1000, "to": 3000}, "tokens": [_tok(" Actually", 1100, 1600, 170)]},
+        ]
+        words, _ = _assemble_words(transcription)
+        self.assertEqual(words[1]["start"], 0.5)
+        self.assertEqual(words[2]["start"], 1.6)
+
+    def test_zero_width_offsets_keep_the_dtw_start(self):
+        transcription = [
+            {"offsets": {"from": 0, "to": 1000}, "tokens": [
+                _tok(" the", 0, 400, 10),
+                _tok(" teacher", 1000, 1000, 150),
+            ]},
+        ]
+        words, _ = _assemble_words(transcription)
+        self.assertEqual(words[1]["start"], 1.4)
+
+    def test_punctuation_t_dtw_does_not_stretch_the_word(self):
+        transcription = [{"offsets": {"from": 0, "to": 5000}, "tokens": [
+            _tok(" talent", 0, 300, 10),
+            _tok(".", 300, 400, 200),
+            _tok(" And", 2900, 3100, 300),
+        ]}]
+        words, _ = _assemble_words(transcription)
+        self.assertAlmostEqual(words[0]["end"], 0.4, places=3)
+
+
 class NonSpeechTagTests(unittest.TestCase):
     def test_tag_split_across_tokens_is_dropped_and_kept_as_event(self):
         transcription = [{"tokens": [
