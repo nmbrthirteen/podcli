@@ -43,7 +43,7 @@ from services.opening_hook import (
 )
 from config.caption_styles import get_style
 from services.formats import get_format
-from services.layouts import frame_clip, multicam_cameras
+from services.layouts import cameras_for, frame_clip
 from services.media_probe import (
     align_av_duration,
     ffmpeg_timeout,
@@ -1512,9 +1512,7 @@ def generate_clip(
 
         cropped_path = os.path.join(work_dir, "cropped.mp4")
         crop_report: dict = {}
-        cameras = None
-        if layout in ("split", "inset"):
-            cameras = multicam_cameras(video_path, play_ranges or [{"start": start_second, "end": end_second}])
+        cameras = cameras_for(layout, video_path, play_ranges or [{"start": start_second, "end": end_second}])
         with timed("render", "crop", strategy=crop_strategy if spec.reframe else "fit", layout=layout):
             frame_clip(
                 segment_path, cropped_path,

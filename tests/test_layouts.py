@@ -1,6 +1,10 @@
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 BACKEND_ROOT = os.path.join(ROOT, "backend")
@@ -143,7 +147,27 @@ class WideGeometryTests(unittest.TestCase):
 
 class AutoPickTests(unittest.TestCase):
     def test_two_people_on_screen_most_of_the_clip_pick_split(self):
-        pattern = [[face(400), face(1500)]] * 80 + [[face(400)]] * 20
+        pattern = ([[face(400), face(1500)]] * 4 + [[face(400)]]) * 20
+        self.assertAlmostEqual(L.two_people_share(frames(pattern), 1920), 0.8)
+        self.assertEqual(L.pick_layout(frames(pattern), 1920), "split")
+
+    def test_a_cut_to_a_close_up_stays_speaker(self):
+        pattern = [[face(400), face(1500)]] * 70 + [[face(960, fw=500)]] * 40
+        self.assertGreater(L.two_people_share(frames(pattern), 1920), L.TWO_SHOT_SHARE)
+        self.assertEqual(L.pick_layout(frames(pattern), 1920), "speaker")
+
+    def test_a_close_up_before_the_two_shot_stays_speaker(self):
+        pattern = [[face(960, fw=500)]] * 40 + [[face(400), face(1500)]] * 70
+        self.assertEqual(L.pick_layout(frames(pattern), 1920), "speaker")
+
+    def test_short_gaps_that_add_past_the_limit_stay_speaker(self):
+        pattern = ([[face(400), face(1500)]] * 16 + [[face(400)]] * 4) * 5
+        self.assertAlmostEqual(L.one_face_time(frames(pattern), 1920), 2.0)
+        self.assertEqual(L.pick_layout(frames(pattern), 1920), "speaker")
+
+    def test_detector_blinks_do_not_count_against_split(self):
+        pattern = ([[face(400), face(1500)]] * 5 + [[face(400)]]) * 20
+        self.assertEqual(L.one_face_time(frames(pattern), 1920), 0.0)
         self.assertEqual(L.pick_layout(frames(pattern), 1920), "split")
 
     def test_two_people_in_under_six_frames_of_ten_stay_speaker(self):
@@ -285,10 +309,124 @@ class PathTests(unittest.TestCase):
         self.assertEqual(L.step_expr(runs, [-80, 60]), "if(lt(t\\,4.000)\\,-80\\,60)")
 
 
+def shows(expr, t):
+    """Whether an ffmpeg enable expression is on at t."""
+    names = {"gte": lambda a, b: float(a >= b), "lt": lambda a, b: float(a < b),
+             "between": lambda x, a, b: float(a <= x <= b), "t": t}
+    return eval(expr.replace("\\,", ","), {"__builtins__": {}}, names) > 0
+
+
+class PipEnableTests(unittest.TestCase):
+    RUNS = [(0.0, 4.0, 0), (4.0, 7.0, 1), (7.0, 10.0, 0)]
+
+    def test_one_inset_shows_on_every_frame_including_switches(self):
+        for t in (0.0, 3.999, 4.0, 6.999, 7.0, 9.967, 10.0):
+            on = [k for k in (0, 1) if shows(L.pip_enable(self.RUNS, k), t)]
+            self.assertEqual(len(on), 1, f"t={t}: insets {on}")
+
+    def test_the_inset_follows_the_runs(self):
+        self.assertTrue(shows(L.pip_enable(self.RUNS, 1), 0.0))
+        self.assertTrue(shows(L.pip_enable(self.RUNS, 0), 4.0))
+        self.assertTrue(shows(L.pip_enable(self.RUNS, 1), 7.0))
+        self.assertTrue(shows(L.pip_enable(self.RUNS, 1), 10.0))
+
+
+class InsetMaskTests(unittest.TestCase):
+    def frame_count(self, fps, seconds):
+        """Frames out of the inset's mask chain over a source of this rate and length."""
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            self.skipTest("ffmpeg not on PATH")
+        try:
+            import cv2  # noqa: F401
+        except ImportError:
+            self.skipTest("OpenCV not installed")
+        box = L.Box(10, 10, 80, 60)
+        with tempfile.TemporaryDirectory() as folder:
+            graph = ";".join([
+                "[0:v]split[m][s]",
+                *L._pip_chain("[s]scale=80:60,", "[1:v]", "[2:v]", "pip0"),
+                "[m][pip0]overlay=10:10:shortest=1[v]",
+            ])
+            result = subprocess.run(
+                [ffmpeg, "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s=320x240:r={fps}:d={seconds}",
+                 *L._mask_inputs(box, folder, seconds, fps),
+                 "-filter_complex", graph, "-map", "[v]", "-f", "framemd5", "-"],
+                capture_output=True, text=True, timeout=60,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return sum(1 for line in result.stdout.splitlines() if line and not line.startswith("#"))
+
+    def test_the_inset_keeps_every_frame_at_30_fps(self):
+        self.assertEqual(self.frame_count(30, 2.1), 63)
+
+    def test_the_inset_keeps_every_frame_at_60_fps(self):
+        self.assertEqual(self.frame_count(60, 2.0), 120)
+
+
+class RescalePersonTests(unittest.TestCase):
+    def test_a_4k_crop_fits_a_1080p_camera_at_the_same_aspect(self):
+        person = L.Person(2398, 2118, 20, "100", [])
+        fitted = L.rescale_person(person, (3840, 2160), (1920, 1080))
+        self.assertLessEqual(fitted.crop_w, 1920)
+        self.assertLessEqual(fitted.crop_h, 1080)
+        self.assertLessEqual(fitted.crop_y + fitted.crop_h, 1080)
+        self.assertAlmostEqual(fitted.crop_w / fitted.crop_h, 2398 / 2118, places=2)
+
+    def test_a_crop_too_big_for_the_camera_shrinks_to_fit(self):
+        person = L.Person(1600, 1400, 0, "0", [])
+        fitted = L.rescale_person(person, (1920, 1440), (1920, 1080))
+        self.assertLessEqual(fitted.crop_h, 1080)
+        self.assertAlmostEqual(fitted.crop_w / fitted.crop_h, 1600 / 1400, places=2)
+
+    def test_an_equal_camera_keeps_the_crop(self):
+        person = L.Person(1200, 1060, 10, "50", [])
+        self.assertIs(L.rescale_person(person, (1920, 1080), (1920, 1080)), person)
+
+
+class CamerasForTests(unittest.TestCase):
+    def test_auto_split_and_inset_look_up_the_cameras(self):
+        for layout in ("auto", "split", "inset"):
+            with mock.patch.object(L, "multicam_cameras", return_value={"wide": None}) as lookup:
+                self.assertEqual(L.cameras_for(layout, "ep.mp4", []), {"wide": None})
+                lookup.assert_called_once_with("ep.mp4", [])
+
+    def test_speaker_and_wide_skip_the_lookup(self):
+        for layout in ("speaker", "wide"):
+            with mock.patch.object(L, "multicam_cameras") as lookup:
+                self.assertIsNone(L.cameras_for(layout, "ep.mp4", []))
+                lookup.assert_not_called()
+
+
 class FrameClipTests(unittest.TestCase):
     def test_an_unknown_layout_is_refused(self):
         with self.assertRaises(ValueError):
             L.frame_clip("in.mp4", "out.mp4", layout="grid", target_dims=(1080, 1920), reframe=True, report={})
+
+    def test_a_failing_face_detector_falls_back_to_speaker(self):
+        from services import video_processor as vp
+
+        report = {}
+        with mock.patch.object(L, "_source_dims", return_value=(1920, 1080)), \
+             mock.patch.object(vp, "sample_clip_faces", side_effect=RuntimeError("detector")), \
+             mock.patch.object(vp, "crop_to_vertical", return_value="out.mp4") as crop:
+            out = L.frame_clip("in.mp4", "out.mp4", layout="auto", target_dims=(1080, 1920),
+                               reframe=True, report=report)
+        self.assertEqual(out, "out.mp4")
+        self.assertEqual(report["layout_used"], "speaker")
+        self.assertIsNone(crop.call_args.kwargs["sampled"])
+
+    def test_an_inset_with_no_faces_spans_the_whole_clip(self):
+        from services import media_probe
+        from services import video_processor as vp
+
+        with mock.patch.object(L, "_source_dims", return_value=(1920, 1080)), \
+             mock.patch.object(vp, "sample_clip_faces", return_value=None), \
+             mock.patch.object(media_probe, "get_media_duration_seconds", return_value=7.5), \
+             mock.patch.object(L, "render_inset", return_value="out.mp4") as inset:
+            L.frame_clip("in.mp4", "out.mp4", layout="inset", target_dims=(1080, 1920),
+                         reframe=True, report={}, cameras={"wide": ["piece"]})
+        self.assertEqual(inset.call_args.args[4], 7.5)
 
 
 if __name__ == "__main__":

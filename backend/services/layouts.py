@@ -7,7 +7,8 @@ inset    the active speaker full frame, with the other person, or the wide
          camera of a multicam episode, in a small picture in a top corner.
 wide     the whole source frame fitted inside the delivery frame, over a
          blurred, darkened copy of itself.
-auto     split when two people are on screen for most of the clip, else speaker.
+auto     split when two people are on screen for most of the clip and never
+         leave it for long, else speaker.
 
 Every layout renders in the one crop encode the speaker crop already uses, so
 a layout costs no extra generation. A layout that needs two people and finds
@@ -36,6 +37,12 @@ LAYOUTS = ("auto", "speaker", "split", "inset", "wide")
 
 # Share of sampled frames that must hold both people for auto to pick split.
 TWO_SHOT_SHARE = 0.6
+
+# Seconds the pair may be missing in all before auto refuses split: a cut to a
+# close-up would slice the one face across both halves. A gap no longer than
+# BLINK is the detector missing a face for a frame or two, and does not count.
+ONE_FACE_LIMIT = 1.0
+BLINK = 0.3
 
 # A face more than this many times the other's width is a picture-in-picture
 # or a photo on the wall, not a second person in the conversation.
@@ -271,26 +278,51 @@ def seat_faces(detections: list, seats: tuple[int, int]) -> list:
     return out
 
 
+def _paired(detections: list, width: int) -> list[bool]:
+    """Per sample, whether both seats hold comparable faces."""
+    seats = find_seats(detections, width)
+    if seats is None:
+        return [False] * len(detections)
+    out = []
+    for _, held in seat_faces(detections, seats):
+        if held[0] is None or held[1] is None:
+            out.append(False)
+            continue
+        ratio = max(held[0]["fw"], held[1]["fw"]) / max(1.0, min(held[0]["fw"], held[1]["fw"]))
+        out.append(ratio <= MAX_FACE_RATIO)
+    return out
+
+
 def two_people_share(detections: list, width: int) -> float:
     """Share of sampled frames that show both seats filled by comparable faces."""
     if not detections:
         return 0.0
-    seats = find_seats(detections, width)
-    if seats is None:
+    return sum(_paired(detections, width)) / len(detections)
+
+
+def one_face_time(detections: list, width: int) -> float:
+    """Seconds the pair is missing, in gaps longer than BLINK."""
+    if not detections:
         return 0.0
-    both = 0
-    for _, held in seat_faces(detections, seats):
-        if held[0] is None or held[1] is None:
-            continue
-        ratio = max(held[0]["fw"], held[1]["fw"]) / max(1.0, min(held[0]["fw"], held[1]["fw"]))
-        if ratio <= MAX_FACE_RATIO:
-            both += 1
-    return both / len(detections)
+    times = [t for t, _ in detections]
+    step = median([b - a for a, b in zip(times, times[1:])]) if len(times) > 1 else 0.0
+    total = 0.0
+    since: Optional[float] = None
+    for t, paired in zip(times + [times[-1] + step], _paired(detections, width) + [True]):
+        if not paired and since is None:
+            since = t
+        elif paired and since is not None:
+            if t - since > BLINK:
+                total += t - since
+            since = None
+    return total
 
 
 def pick_layout(detections: list, width: int) -> str:
-    """What auto renders: split when two people hold the frame for most of the clip."""
-    return "split" if two_people_share(detections, width) >= TWO_SHOT_SHARE else "speaker"
+    """What auto renders: split when two people hold most of the clip and miss under ONE_FACE_LIMIT."""
+    if two_people_share(detections, width) < TWO_SHOT_SHARE:
+        return "speaker"
+    return "split" if one_face_time(detections, width) <= ONE_FACE_LIMIT else "speaker"
 
 
 def presence_score(face: Optional[dict], width: int) -> float:
@@ -588,6 +620,13 @@ def multicam_cameras(video_path: str, ranges: list) -> Optional[dict]:
     }
 
 
+def cameras_for(layout: str, video_path: str, ranges: list) -> Optional[dict]:
+    """multicam_cameras for a layout that may render split or inset, else None."""
+    if layout not in ("auto", "split", "inset"):
+        return None
+    return multicam_cameras(video_path, ranges)
+
+
 def piece_inputs(pieces: list) -> list[str]:
     args: list[str] = []
     for p in pieces:
@@ -679,6 +718,19 @@ class Person:
 
 def _median_or(values: list, default: float) -> float:
     return float(median(values)) if values else default
+
+
+def rescale_person(person: Person, from_dims: tuple[int, int], to_dims: tuple[int, int]) -> Person:
+    """person's crop carried to a source of to_dims: scaled by height, shrunk to fit, same aspect."""
+    if tuple(from_dims) == tuple(to_dims):
+        return person
+    to_w, to_h = to_dims
+    s = to_h / from_dims[1]
+    crop_w, crop_h = person.crop_w * s, person.crop_h * s
+    fit = min(1.0, (to_w - to_w % 2) / crop_w, (to_h - to_h % 2) / crop_h)
+    crop_w, crop_h = even(crop_w * fit), even(crop_h * fit)
+    crop_y = int(min(max(0.0, person.crop_y * s), to_h - crop_h))
+    return Person(crop_w, crop_h, crop_y, person.x_expr, person.keys)
 
 
 def frame_person(
@@ -773,6 +825,19 @@ def seat_at(runs: list, t: float) -> int:
     return seat
 
 
+def pip_enable(runs: list, seat: int) -> str:
+    """When seat's inset shows: through every run another seat leads.
+
+    Runs are half-open, so a switch frame shows one inset. The last run is
+    left open, so the final frame keeps its inset.
+    """
+    last = len(runs) - 1
+    return "+".join(
+        f"gte(t\\,{a:.3f})" + ("" if i == last else f"*lt(t\\,{b:.3f})")
+        for i, (a, b, k) in enumerate(runs) if k != seat
+    )
+
+
 def step_expr(runs: list, values: list) -> str:
     """An expression that holds values[k] through runs[k]."""
     expr = str(values[-1])
@@ -815,10 +880,15 @@ def _fps(path: str) -> float:
     return 30.0
 
 
-def _mask_inputs(box: Box, folder: str, duration: float) -> list[str]:
+def _mask_inputs(box: Box, folder: str, duration: float, fps: float) -> list[str]:
+    """The inset's mask and ring as looped stills.
+
+    At the source's rate: at the image default of 25 fps the last mask frame
+    starts before the clip's last frame, and the shortest=1 overlays end there.
+    """
     mask, ring = write_pip_masks(box.w, box.h, folder)
-    return ["-loop", "1", "-t", f"{duration:.3f}", "-i", mask,
-            "-loop", "1", "-t", f"{duration:.3f}", "-i", ring]
+    looped = ["-framerate", f"{fps:.6f}", "-loop", "1", "-t", f"{duration:.3f}"]
+    return [*looped, "-i", mask, *looped, "-i", ring]
 
 
 def _pip_chain(picture: str, mask: str, ring: str, label: str) -> list[str]:
@@ -868,7 +938,7 @@ def render_split(
         for k in (0, 1):
             if not any(f for _, f in faces[k]) and any(f for _, f in faces[1 - k]):
                 people[k] = frame_person(faces[k], *dims[k], aspect, SPLIT_FACE_SHARE, duration,
-                                         fallback=people[1 - k])
+                                         fallback=rescale_person(people[1 - k], dims[1 - k], dims[k]))
         fps = _fps(input_path)
         inputs = ["-i", input_path, *piece_inputs(pieces[0]), *piece_inputs(pieces[1])]
         chains = [
@@ -1009,6 +1079,7 @@ def render_inset(
 
     pip_wide = bool(wide_pieces)
     p_aspect = pip_aspect(width, height, pip_wide)
+    fps = _fps(input_path)
     folder = os.path.dirname(os.path.abspath(output_path))
     inputs = ["-i", input_path]
     chains: list[str] = []
@@ -1019,10 +1090,10 @@ def render_inset(
     if pip_wide:
         box = inset_box(width, height, corner_for(0), p_aspect, logo_corner, logo_scale)
         n = len(wide_pieces)
-        inputs += piece_inputs(wide_pieces) + _mask_inputs(box, folder, duration)
+        inputs += piece_inputs(wide_pieces) + _mask_inputs(box, folder, duration, fps)
         from services.video_processor import _scale
         chains.append("[0:v]null[m]")
-        chains.append(piece_chain(1, n, _fps(input_path), "w"))
+        chains.append(piece_chain(1, n, fps, "w"))
         chains += _pip_chain(
             f"[w]{_scale(box.w, box.h, wide_pieces[0].path, 'force_original_aspect_ratio=increase')},"
             f"crop={box.w}:{box.h},",
@@ -1049,7 +1120,7 @@ def render_inset(
             return None
         boxes = [inset_box(width, height, corner_for(1 - k), p_aspect, logo_corner, logo_scale) for k in (0, 1)]
         shown = [k for k in (0, 1) if any(seat != k for _, _, seat in runs)]
-        inputs += _mask_inputs(boxes[0], folder, duration)
+        inputs += _mask_inputs(boxes[0], folder, duration, fps)
         chains.append(f"[0:v]split={1 + len(shown)}[m]" + "".join(f"[s{k}]" for k in shown))
         chains.append(f"[1:v]format=gray,split={len(shown)}" + "".join(f"[mk{k}]" for k in shown))
         chains.append(f"[2:v]split={len(shown)}" + "".join(f"[rg{k}]" for k in shown))
@@ -1058,8 +1129,7 @@ def render_inset(
                 f"[s{k}]{crop_chain(pips[k], boxes[k].w, boxes[k].h, input_path)},",
                 f"[mk{k}]", f"[rg{k}]", f"pip{k}",
             )
-            when = "+".join(f"between(t\\,{a:.3f}\\,{b:.3f})" for a, b, seat in runs if seat != k)
-            overlays.append((f"pip{k}", boxes[k], when))
+            overlays.append((f"pip{k}", boxes[k], pip_enable(runs, k)))
         shifts.extend(shift_for(seat, boxes[1 - seat]) for _, _, seat in runs)
 
     if any(shifts):
@@ -1143,14 +1213,24 @@ def frame_clip(
             return render_wide(input_path, output_path, target_dims, report)
 
     src_w, src_h = _source_dims(input_path)
-    with timed("layout", "faces"):
-        sampled = sample_clip_faces(input_path, src_w, src_h)
-    detections, duration = sampled if sampled else ([], 0.0)
+    try:
+        with timed("layout", "faces"):
+            sampled = sample_clip_faces(input_path, src_w, src_h)
+    except Exception as exc:
+        # The speaker crop samples again inside its own fallback to the face map or centre.
+        log_event("layout", "faces_failed", level="warn", error=f"{type(exc).__name__}: {exc}")
+        sampled = None
+    if sampled:
+        detections, duration = sampled
+    else:
+        from services.media_probe import get_media_duration_seconds
+        detections, duration = [], get_media_duration_seconds(input_path)
 
     if layout == "auto":
         share = two_people_share(detections, src_w)
+        apart = one_face_time(detections, src_w)
         layout = pick_layout(detections, src_w)
-        log_event("layout", "auto", chose=layout, two_people=round(share, 2))
+        log_event("layout", "auto", chose=layout, two_people=round(share, 2), one_face_s=round(apart, 2))
         if layout == "speaker":
             return speaker(sampled)
 
