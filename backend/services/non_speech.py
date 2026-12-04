@@ -29,8 +29,21 @@ def _label(run: list[dict]) -> str:
     return " ".join(_text(w) for w in run).rstrip(_TRAILING_PUNCT)[1:-1].strip()
 
 
+# Words that describe a sound without being speech: "(audience laughing)",
+# "(soft music playing)". A parenthesis with any other word is spoken.
+_SOUND_MODIFIERS = {
+    "audience", "crowd", "people", "everyone", "all",
+    "soft", "light", "loud", "quiet", "gentle", "upbeat", "dramatic", "background",
+    "playing", "plays", "continues", "fades", "starts", "stops",
+    "and", "the", "in",
+}
+
+
 def _is_sound_label(label: str) -> bool:
-    return any(part.strip(_TRAILING_PUNCT).lower() in _SOUND_WORDS for part in label.split())
+    parts = [part.strip(_TRAILING_PUNCT).lower() for part in label.split()]
+    return any(part in _SOUND_WORDS for part in parts) and all(
+        part in _SOUND_WORDS or part in _SOUND_MODIFIERS for part in parts
+    )
 
 
 def _tag_end(words: list[dict], i: int) -> int | None:

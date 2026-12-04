@@ -45,6 +45,11 @@ class SplitNonSpeechTests(unittest.TestCase):
         self.assertEqual(len(speech), 5)
         self.assertEqual(events, [])
 
+    def test_a_spoken_phrase_with_a_sound_word_stays_speech(self):
+        speech, events = split_non_speech(_words("(I", "love", "music)", "and", "(audience", "laughing)"))
+        self.assertEqual([w["word"] for w in speech], ["(I", "love", "music)", "and"])
+        self.assertEqual([e["label"] for e in events], ["audience laughing"])
+
     def test_a_parenthesized_sound_label_is_a_tag(self):
         speech, events = split_non_speech(_words("(upbeat", "music)", "(Laughter)", "Hi"))
         self.assertEqual([w["word"] for w in speech], ["Hi"])
