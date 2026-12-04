@@ -1,0 +1,234 @@
+"""Editor timelines for a folder of rendered shorts.
+
+`podcli export <folder>` reads every clip's .recipe.json and .srt and writes
+timelines/ beside them: one sequence per clip, cut from the source episode
+exactly where the render cut it, with the captions as an editable layer.
+
+The render's face tracking moves the crop over time, and neither format
+carries that path reliably, so each sequence holds one static reframe: the
+picture fills the frame and centres on the face the episode shows most.
+"""
+from __future__ import annotations
+
+import os
+from fractions import Fraction
+from pathlib import Path
+from typing import Optional
+
+from services.integrations._shared import fcpxml as fx
+from services.integrations._shared.media_probe import probe_media
+from services.integrations._shared.shorts_timeline import write_fcpxml, write_srt, write_xmeml
+from services.integrations._shared.timeline_ir import CaptionCue, MediaClip, Piece, Reframe, ShortSequence
+
+TARGETS = ("resolve", "fcp", "premiere")
+
+
+def export_timelines(folder: str, targets: list[str], *, language: str = "en") -> dict:
+    root = Path(folder).expanduser().resolve()
+    if not root.is_dir():
+        raise ValueError(f"Not a folder: {root}")
+    unknown = [t for t in targets if t not in TARGETS]
+    if unknown:
+        raise ValueError(f"Unknown timeline target: {', '.join(unknown)}. Use {', '.join(TARGETS)} or all.")
+    sequences, details, skipped = load_sequences(root)
+    if not sequences:
+        reasons = "; ".join(f"{os.path.basename(s['recipe'])}: {s['reason']}" for s in skipped)
+        raise ValueError(f"No rendered clips with a .recipe.json in {root}" + (f" ({reasons})" if reasons else ""))
+
+    out_dir = root / "timelines"
+    name = root.name
+    timelines: dict[str, str] = {}
+    if "fcp" in targets:
+        timelines["fcp"] = str(write_fcpxml(sequences, out_dir / f"{name}.fcpxml", project_name=name, language=language))
+    if "resolve" in targets:
+        timelines["resolve"] = str(write_fcpxml(
+            sequences, out_dir / f"{name} (Resolve).fcpxml", project_name=name, language=language, compound=True,
+        ))
+    premiere_captions: list[str] = []
+    if "premiere" in targets:
+        timelines["premiere"] = str(write_xmeml(sequences, out_dir / f"{name} (Premiere).xml", project_name=name))
+        used: set[str] = set()
+        for seq, info in zip(sequences, details):
+            if not seq.captions:
+                continue
+            stem = _unique(info["clip_stem"], used)
+            path = str(write_srt(seq, out_dir / "Premiere captions" / f"{stem}.srt"))
+            info["premiere_captions"] = path
+            premiere_captions.append(path)
+    for info in details:
+        info.pop("clip_stem")
+
+    return {
+        "ok": True,
+        "folder": str(root),
+        "timelines_dir": str(out_dir),
+        "timelines": timelines,
+        "premiere_captions": premiere_captions,
+        "sequences": details,
+        "skipped": skipped,
+    }
+
+
+def load_sequences(root: Path) -> tuple[list[ShortSequence], list[dict], list[dict]]:
+    """(sequences, one detail dict per sequence, skipped recipes with reasons)."""
+    from services import clip_recipe
+
+    loaded: list[tuple[Path, dict]] = []
+    skipped: list[dict] = []
+    for path in sorted(root.glob("*.recipe.json")):
+        try:
+            loaded.append((path, clip_recipe.load(str(path))))
+        except (OSError, ValueError) as e:
+            skipped.append({"recipe": str(path), "reason": str(e)})
+    superseded = {os.path.abspath(r["previous"]) for _, r in loaded if r.get("previous")}
+
+    sequences: list[ShortSequence] = []
+    details: list[dict] = []
+    for path, recipe in loaded:
+        # The folder may have moved since the render, so look beside the recipe first.
+        clip = root / os.path.basename(recipe.get("output") or "")
+        if not clip.is_file():
+            clip = Path(recipe.get("output") or "")
+        if os.path.abspath(recipe.get("output") or "") in superseded:
+            skipped.append({"recipe": str(path), "reason": "a newer version of this clip replaced it"})
+            continue
+        if not clip.is_file():
+            skipped.append({"recipe": str(path), "reason": "the rendered clip is missing"})
+            continue
+        try:
+            words, face_map = clip_recipe.load_words(recipe)
+            seq, info = build_sequence(recipe, clip, words=words, face_map=face_map)
+        except (OSError, ValueError, RuntimeError) as e:
+            skipped.append({"recipe": str(path), "reason": str(e)})
+            continue
+        sequences.append(seq)
+        details.append({"recipe": str(path), **info})
+    return sequences, details, skipped
+
+
+def build_sequence(recipe: dict, clip: Path, *, words: list, face_map: Optional[dict]) -> tuple[ShortSequence, dict]:
+    from services.clip_generator import plan_play_ranges
+    from services import clip_recipe
+    from services.transcript_parser import srt_blocks
+
+    settings = recipe.get("settings") or {}
+    source_path = Path(recipe["video"])
+    if not source_path.is_file():
+        raise ValueError(f"the source episode is missing: {source_path}")
+    out = probe_media(clip)
+    source = _media(source_path)
+    if not source.width:
+        raise ValueError("the episode has no picture, so there is no source video to cut")
+    fps = out["fps"]
+
+    ranges = recipe.get("play_ranges") or plan_play_ranges(
+        start_second=float(recipe["start_second"]),
+        end_second=float(recipe["end_second"]),
+        keep_segments=recipe.get("keep_segments"),
+        hook=clip_recipe.valid_hook(recipe),
+        trim_opening=recipe.get("trim_opening"),
+        transcript_words=words,
+        source_duration=source.duration_frames / source.fps,
+        format=settings.get("format", "vertical"),
+    )
+
+    reframe, reframe_kind = _reframe(settings, face_map, source, out["width"], out["height"])
+    pieces: list[Piece] = []
+    intro = settings.get("intro_path")
+    if intro and os.path.isfile(intro):
+        pieces.append(_whole(_media(Path(intro)), fps))
+    for r in ranges:
+        start_frame = round(float(r["start"]) * source.fps)
+        pieces.append(Piece(
+            media=source,
+            source_start=Fraction(start_frame) / fx.fps_fraction(source.fps),
+            frames=round((float(r["end"]) - float(r["start"])) * fps),
+            reframe=reframe,
+        ))
+    outro = settings.get("outro_path")
+    if outro and os.path.isfile(outro):
+        pieces.append(_whole(_media(Path(outro)), fps))
+
+    captions: list[CaptionCue] = []
+    srt = clip.with_suffix(".srt")
+    if srt.is_file():
+        for block in srt_blocks(srt.read_text(encoding="utf-8", errors="replace")):
+            captions.append(CaptionCue(
+                start_frame=round(block["start"] * fps),
+                end_frame=round(block["end"] * fps),
+                text=block["text"],
+            ))
+
+    seq = ShortSequence(
+        title=recipe.get("title") or clip.stem,
+        width=out["width"],
+        height=out["height"],
+        fps=fps,
+        pieces=pieces,
+        captions=captions,
+    )
+    info = {
+        "title": seq.title,
+        "clip": str(clip),
+        "clip_stem": clip.stem,
+        "source": str(source_path),
+        "width": seq.width,
+        "height": seq.height,
+        "fps": round(fps, 3),
+        "duration": round(seq.frames / fps, 3),
+        "pieces": len(pieces),
+        "captions": len(captions),
+        "reframe": reframe_kind,
+    }
+    drift = abs(seq.frames - out["duration_frames"]) / fps
+    if drift > 0.5:
+        info["warning"] = (
+            f"the timeline runs {seq.frames / fps:.2f}s and the rendered clip {out['duration_frames'] / fps:.2f}s; "
+            "the render may have used settings this recipe does not record"
+        )
+    return seq, info
+
+
+def _media(path: Path) -> MediaClip:
+    info = probe_media(path)
+    return MediaClip(
+        path=path.resolve(),
+        fps=info["fps"],
+        duration_frames=info["duration_frames"],
+        width=info["width"],
+        height=info["height"],
+        has_audio=info["has_audio"],
+        audio_channels=info["audio_channels"],
+    )
+
+
+def _whole(media: MediaClip, fps: float) -> Piece:
+    frames = round(Fraction(media.duration_frames) / fx.fps_fraction(media.fps) * fx.fps_fraction(fps))
+    return Piece(media=media, source_start=Fraction(0), frames=frames)
+
+
+def _reframe(settings: dict, face_map: Optional[dict], source: MediaClip, width: int, height: int) -> tuple[Reframe, str]:
+    """A static stand-in for the render's crop: fill the frame, centred on the main face."""
+    from services.formats import get_format
+
+    if not get_format(settings.get("format", "vertical")).reframe:
+        return Reframe("fit"), "fit"
+    scale = max(width / source.width, height / source.height)
+    center_x = source.width / 2
+    kind = "center"
+    clusters = (face_map or {}).get("clusters") or []
+    if settings.get("crop_strategy", "face") != "center" and clusters and not (face_map or {}).get("is_split_screen"):
+        center_x = float(max(clusters, key=lambda c: c.get("count", 0))["center_x"])
+        kind = "face"
+    limit = (source.width * scale - width) / 2
+    offset = max(-limit, min(limit, (source.width / 2 - center_x) * scale))
+    return Reframe("fill", offset), kind
+
+
+def _unique(stem: str, used: set[str]) -> str:
+    name, n = stem, 2
+    while name in used:
+        name = f"{stem}-{n}"
+        n += 1
+    used.add(name)
+    return name

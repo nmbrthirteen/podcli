@@ -169,7 +169,7 @@ def _fit_segments(segments: Optional[list], start: float, end: float) -> Optiona
     return fitted or None
 
 
-def _load_words(recipe: dict) -> tuple[list, Optional[dict]]:
+def load_words(recipe: dict) -> tuple[list, Optional[dict]]:
     words_file = recipe.get("words")
     if words_file and os.path.exists(words_file):
         with open(words_file, encoding="utf-8") as fh:
@@ -181,7 +181,7 @@ def _load_words(recipe: dict) -> tuple[list, Optional[dict]]:
     return cached.get("words") or [], cached.get("face_map")
 
 
-def _valid_hook(recipe: dict) -> Optional[dict]:
+def valid_hook(recipe: dict) -> Optional[dict]:
     if not recipe.get("hook"):
         return None
     from services.opening_hook import validate_hook
@@ -206,8 +206,8 @@ def render(
         os.environ["PODCLI_QUALITY"] = recipe["quality"]
     from services.clip_generator import generate_clip, keep_existing_outputs
 
-    words, face_map = _load_words(recipe)
-    hook = _valid_hook(recipe)
+    words, face_map = load_words(recipe)
+    hook = valid_hook(recipe)
     settings = dict(recipe.get("settings") or {})
     theme = settings.pop("theme", None)
     target_dir = output_dir or os.path.dirname(recipe["output"])

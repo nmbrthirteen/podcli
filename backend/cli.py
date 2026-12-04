@@ -4176,6 +4176,37 @@ def cmd_render(args):
         print(f"  ✓ {path}")
 
 
+def cmd_export(args):
+    """Turn a folder of rendered clips into editor timelines (timelines/ beside them)."""
+    from services.timeline_export import TARGETS, export_timelines
+
+    json_out = sys.stdout
+    if args.json:
+        sys.stdout = sys.stderr
+    try:
+        targets = list(TARGETS) if args.to == "all" else [args.to]
+        result = export_timelines(_clean_path(args.folder), targets, language=args.language)
+    except (OSError, ValueError, RuntimeError) as e:
+        if args.json:
+            print(json.dumps({"ok": False, "error": str(e)}), file=json_out, flush=True)
+        else:
+            print(f"  ✗ {e}")
+        sys.exit(1)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False), file=json_out, flush=True)
+        return
+    print(f"  {len(result['sequences'])} clips on the timeline")
+    for target, path in result["timelines"].items():
+        print(f"  ✓ {target}: {path}")
+    if result["premiere_captions"]:
+        print(f"  ✓ premiere captions: {os.path.dirname(result['premiere_captions'][0])}")
+    for seq in result["sequences"]:
+        if seq.get("warning"):
+            print(f"  ! {seq['title']}: {seq['warning']}", file=sys.stderr)
+    for skip in result["skipped"]:
+        print(f"  ! Skipped {os.path.basename(skip['recipe'])}: {skip['reason']}", file=sys.stderr)
+
+
 def cmd_clips(args):
     """Browse and edit saved clips (.podcli/history/clips.json)."""
     from services.clips_history import (
@@ -5828,6 +5859,13 @@ def main():
     render_p.add_argument("-o", "--output", help="Output directory (default: next to the previous version)")
     render_p.add_argument("--json", action="store_true", help="Write one JSON object to stdout")
 
+    # ── export ──
+    export_p = sub.add_parser("export", help="Turn a folder of rendered clips into Resolve, Final Cut and Premiere timelines")
+    export_p.add_argument("folder", help="The folder process rendered the clips into")
+    export_p.add_argument("--to", choices=["resolve", "fcp", "premiere", "all"], default="all", help="Which editor (default: all)")
+    export_p.add_argument("--language", default="en", help="Caption language code for Final Cut and Resolve (default: en)")
+    export_p.add_argument("--json", action="store_true", help="Write one JSON object to stdout")
+
     # ── bake-thumbnail ──
     bt = sub.add_parser("bake-thumbnail", help="Composite a thumbnail PNG into a clip as an opening card")
     bt.add_argument("clip", help="Rendered clip (.mp4) to modify in place")
@@ -5979,6 +6017,8 @@ def main():
         cmd_clips(args)
     elif args.command == "render":
         cmd_render(args)
+    elif args.command == "export":
+        cmd_export(args)
     elif args.command == "youtube":
         cmd_youtube(args)
     elif args.command == "config":
