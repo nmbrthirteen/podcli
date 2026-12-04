@@ -32,10 +32,9 @@ def _label(run: list[dict]) -> str:
 # Words that describe a sound without being speech: "(audience laughing)",
 # "(soft music playing)". A parenthesis with any other word is spoken.
 _SOUND_MODIFIERS = {
-    "audience", "crowd", "people", "everyone", "all",
+    "audience", "crowd", "people",
     "soft", "light", "loud", "quiet", "gentle", "upbeat", "dramatic", "background",
     "playing", "plays", "continues", "fades", "starts", "stops",
-    "and", "the", "in",
 }
 
 
