@@ -121,13 +121,14 @@ def scale_filter(width: int, height: int, in_matrix: str = "auto", options: str 
     """The scale every reframe uses: lanczos, converted to 709 and tagged so.
 
     A 9:16 crop of a 720p source is upscaled ~2.7x, where bicubic, ffmpeg's
-    default, visibly smears edges. accurate_rnd and full_chroma_int keep the
-    chroma planes from going soft on top of that.
+    default, visibly smears edges. full_chroma_int keeps the chroma planes
+    from going soft on top of that, at no measurable cost. accurate_rnd is
+    left off: it took the Nativity reframe's scale from 1.1s to 2.8s.
 
     options: further scale options, e.g. force_original_aspect_ratio=decrease.
     """
     return (
-        f"scale={width}:{height}:flags=lanczos+accurate_rnd+full_chroma_int"
+        f"scale={width}:{height}:flags=lanczos+full_chroma_int"
         f"{':' + options if options else ''}"
         f":in_color_matrix={in_matrix}:out_color_matrix=bt709:out_range=tv,"
         f"{BT709_FRAMES}"

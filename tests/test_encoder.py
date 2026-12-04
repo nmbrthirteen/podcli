@@ -98,7 +98,6 @@ class ScaleFilterTests(unittest.TestCase):
     def test_lanczos_never_the_bicubic_default(self):
         vf = encoder.scale_filter(1080, 1920)
         self.assertTrue(vf.startswith("scale=1080:1920:flags=lanczos"))
-        self.assertIn("accurate_rnd", vf)
         self.assertIn("full_chroma_int", vf)
         self.assertNotIn("bicubic", vf)
 
