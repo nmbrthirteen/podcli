@@ -986,6 +986,27 @@ class LookRoomAcrossCutsTests(unittest.TestCase):
         self.assertEqual(set(after), {after[0]}, "look room was still moving after the cut")
 
 
+class LookRoomAcrossSamePositionCutsTests(unittest.TestCase):
+    """A cut between two shots the camera frames at the same x: the tracker
+    still writes it as two keys 1ms apart, and the look room must step there."""
+
+    WIDTH, CROP_W, CUT, X = 3840, 608, 5.0, 1500
+
+    def test_look_room_steps_at_a_cut_that_keeps_the_crop_x(self):
+        centre = self.X + self.CROP_W / 2
+        detections = [
+            (i / 10, [_profile(centre, 0.6 if i / 10 < self.CUT else -0.6)])
+            for i in range(100)
+        ]
+        camera_keys = [(0.0, self.X), (self.CUT - 0.001, self.X), (self.CUT, self.X)]
+        expr = vp._look_room_x(str(self.X), camera_keys, detections, self.CROP_W, self.WIDTH)
+        before = [_evaluate(expr, self.CUT - 0.7 + i * 0.05) for i in range(14)]
+        after = [_evaluate(expr, self.CUT + i * 0.05) for i in range(14)]
+        self.assertEqual(set(before), {before[0]}, "look room moved before the cut")
+        self.assertEqual(set(after), {after[0]}, "look room was still moving after the cut")
+        self.assertNotEqual(before[0], after[0])
+
+
 def vp_helpers_limit():
     from services import face_track_helpers
     return face_track_helpers.LOOK_ROOM_FACE_LIMIT

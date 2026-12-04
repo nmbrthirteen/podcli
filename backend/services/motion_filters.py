@@ -47,36 +47,21 @@ def build_cam_expr(
         t0, x0 = keyframes[i]
         t1, x1 = keyframes[i + 1]
         dt = max(0.01, t1 - t0)
-        jump = abs(x1 - x0)
-        # A split↔single layout change is already a source edit.  Moving the
-        # crop for even a few frames after that edit creates a second, very
-        # noticeable jump (usually a flash of wall or the split seam). Treat
-        # it as an editorial cut instead: discard the micro-pan and hold the
-        # new framing from the source cut onward.
-        blurred_cut_jump = 24 if is_split else 180
-        quick_reframe_jump = 90
+        kind, move_t = _cam_move(x0, x1, dt, is_split)
 
-        if jump < 2:
-            # Negligible movement: hold.
+        if kind == "hold":
             parts.append(f"if(between(t\\,{t0:.3f}\\,{t1:.3f})\\,{x0}\\,")
-        elif jump >= blurred_cut_jump:
-            # Very large jumps in non-split layouts still read better as
-            # short blurred cuts than long animated slides.
+        elif kind == "cut":
             parts.append(f"if(between(t\\,{t0:.3f}\\,{t1:.3f})\\,{x1}\\,")
-        elif jump >= quick_reframe_jump:
-            # Moderate jump: use a short bounded reframe, but keep it
-            # much tighter than a literal camera pan.
-            pan_t = min(0.08 if is_split else 0.18, dt)
-            pan_end_t = round(t0 + pan_t, 3)
+        elif kind == "quick":
+            pan_end_t = round(t0 + move_t, 3)
             parts.append(
                 f"if(between(t\\,{t0:.3f}\\,{pan_end_t:.3f})\\,"
-                f"{_eased_move_expr(t0, pan_t, x0, x1)}\\,"
+                f"{_eased_move_expr(t0, move_t, x0, x1)}\\,"
             )
             if pan_end_t < t1:
                 parts.append(f"if(between(t\\,{pan_end_t:.3f}\\,{t1:.3f})\\,{x1}\\,")
         else:
-            # Small pans still benefit from eased starts/stops so they
-            # read like a camera operator, not a value sliding on rails.
             parts.append(
                 f"if(between(t\\,{t0:.3f}\\,{t1:.3f})\\,"
                 f"{_eased_move_expr(t0, dt, x0, x1)}\\,"
@@ -86,6 +71,52 @@ def build_cam_expr(
         return None
 
     return "".join(parts) + str(keyframes[-1][1]) + ")" * len(parts)
+
+
+def _cam_move(x0: int, x1: int, dt: float, is_split: bool) -> tuple[str, float]:
+    """How build_cam_expr gets from x0 to x1, and how long the move takes.
+
+    hold: negligible movement, x0 holds. cut: the new framing shows from the
+    first keyframe on. quick: a short bounded reframe. ease: an eased pan
+    across the whole gap, read like a camera operator.
+    """
+    jump = abs(x1 - x0)
+    # A split/single layout change is already a source edit. Moving the
+    # crop for even a few frames after that edit creates a second, very
+    # noticeable jump (usually a flash of wall or the split seam), so it
+    # holds the new framing from the source cut onward. Very large jumps in
+    # non-split layouts also read better as cuts than as long slides.
+    if jump < 2:
+        return "hold", 0.0
+    if jump >= (24 if is_split else 180):
+        return "cut", 0.0
+    if jump >= 90:
+        return "quick", min(0.08 if is_split else 0.18, dt)
+    return "ease", dt
+
+
+def cam_expr_cut_times(
+    keyframes: list,
+    min_jump: float,
+    is_split: bool,
+    within: float = 0.5,
+) -> list[float]:
+    """Times the build_cam_expr expression lands on a new framing.
+
+    Only a move of min_jump or more counts. A cut shows at its first
+    keyframe, a pan where it lands, and a pan longer than `within` seconds
+    is the camera following a face.
+    """
+    times = []
+    for (t0, x0), (t1, x1) in zip(keyframes, keyframes[1:]):
+        if abs(x1 - x0) < min_jump:
+            continue
+        kind, move_t = _cam_move(x0, x1, max(0.01, t1 - t0), is_split)
+        if kind == "cut":
+            times.append(round(float(t0), 3))
+        elif kind != "hold" and move_t <= within:
+            times.append(round(float(t0) + move_t, 3))
+    return times
 
 
 def motion_windows_from_keyframes(

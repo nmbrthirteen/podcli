@@ -54,6 +54,45 @@ class BuildCamExprTests(unittest.TestCase):
         self.assertNotIn("120+((360-120)", expr)
 
 
+def _cam_x(expr: str, t: float) -> float:
+    py = expr.replace("\\,", ",").replace("if(", "_if(")
+    return eval(py, {"_if": lambda c, a, b: a if c else b,
+                     "between": lambda v, lo, hi: lo <= v <= hi, "t": t})
+
+
+class CamExprCutTimesTests(unittest.TestCase):
+    """Shot boundaries for the captions, at the time the picture changes."""
+
+    def _first_frame_at(self, keyframes, is_split, x1, after):
+        expr = mf.build_cam_expr(keyframes, duration=10.0, is_split=is_split)
+        t = after
+        while abs(_cam_x(expr, t) - x1) > 1e-6:
+            t = round(t + 0.001, 3)
+        return t
+
+    def test_a_cut_reports_where_the_new_framing_shows(self):
+        keyframes = [(0.0, 100), (3.0, 100), (3.3, 1000)]
+        self.assertEqual(mf.cam_expr_cut_times(keyframes, 607 / 4, is_split=False), [3.0])
+        self.assertAlmostEqual(
+            self._first_frame_at(keyframes, False, 1000, 3.0), 3.0, delta=0.002,
+        )
+
+    def test_a_quick_reframe_reports_where_it_lands(self):
+        keyframes = [(0.0, 100), (2.0, 100), (3.0, 250)]
+        self.assertEqual(mf.cam_expr_cut_times(keyframes, 100, is_split=False), [2.18])
+        self.assertAlmostEqual(
+            self._first_frame_at(keyframes, False, 250, 2.0), 2.18, delta=0.002,
+        )
+
+    def test_a_split_layout_jump_is_a_cut(self):
+        keyframes = [(0.0, 120), (0.2, 360), (1.0, 360)]
+        self.assertEqual(mf.cam_expr_cut_times(keyframes, 100, is_split=True), [0.0])
+
+    def test_a_slow_pan_and_a_small_move_are_not_cuts(self):
+        self.assertEqual(mf.cam_expr_cut_times([(0.0, 100), (3.0, 160)], 50, False), [])
+        self.assertEqual(mf.cam_expr_cut_times([(0.0, 100), (0.2, 200)], 607 / 4, False), [])
+
+
 class MotionWindowsFromKeyframesTests(unittest.TestCase):
     def test_no_keyframes_returns_empty(self):
         self.assertEqual(mf.motion_windows_from_keyframes([]), [])

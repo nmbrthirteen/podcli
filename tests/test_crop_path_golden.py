@@ -346,6 +346,26 @@ class UseFaceMapSpeakerGuardTests(unittest.TestCase):
         self.assertEqual(cuts, [3.0])
 
 
+    def test_a_static_fallback_reports_no_cuts(self):
+        # Twenty speaker switches with pans is past the expression's 30 parts.
+        fm = self._face_map(
+            speaker_mappings={"SPEAKER_00": 0, "SPEAKER_01": 1},
+            is_split_screen=False, dominant_speaker="SPEAKER_00",
+        )
+        words = [
+            {"word": "w", "start": i * 2.0, "end": i * 2.0 + 1.5,
+             "speaker": f"SPEAKER_0{i % 2}"}
+            for i in range(20)
+        ]
+        cuts = [99.0]
+        x = vp._use_face_map(
+            face_map=fm, transcript_words=words, clip_start=0.0,
+            width=3840, height=2160, target_ratio=1080 / 1920, cuts=cuts,
+        )
+        self.assertEqual(x, "399")
+        self.assertEqual(cuts, [])
+
+
 class SaneSpeakerMappingsTests(unittest.TestCase):
     """A stale face map must not hand a bad cluster index to the tracker."""
 
