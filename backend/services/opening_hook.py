@@ -8,6 +8,8 @@ belongs; "move" lifts it out of the body.
 
 from typing import Optional
 
+from services.non_speech import is_non_speech
+
 MIN_HOOK_SECONDS = 1.0
 MAX_HOOK_SECONDS = 15.0
 HOOK_MODES = ("repeat", "move")
@@ -78,13 +80,18 @@ def validate_hook(
 
 
 def snap_hook_to_words(hook: dict, words: Optional[list[dict]]) -> dict:
-    """Widen a hook edge that cuts through a word so the whole word plays."""
+    """Move a hook edge that cuts through a word to the word's edge, so the
+    word plays whole when most of it is inside the hook and not at all
+    otherwise."""
     start, end = hook["start"], hook["end"]
     for w in words or []:
+        if is_non_speech(w):
+            continue
+        middle = (w["start"] + w["end"]) / 2
         if w["start"] < start < w["end"]:
-            start = w["start"]
+            start = w["start"] if start <= middle else w["end"]
         if w["start"] < end < w["end"]:
-            end = w["end"]
+            end = w["end"] if end >= middle else w["start"]
     return {**hook, "start": round(start, 3), "end": round(end, 3)}
 
 

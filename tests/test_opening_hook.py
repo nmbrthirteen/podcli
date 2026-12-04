@@ -139,6 +139,15 @@ class SnapHookTests(unittest.TestCase):
         self.assertEqual((hook["start"], hook["end"]), (1.0, 3.3))
         self.assertEqual(hook["mode"], "repeat")
 
+    def test_edges_past_the_middle_of_a_word_leave_it_out(self):
+        hook = snap_hook_to_words({"start": 1.5, "end": 2.7, "mode": "repeat"}, self.words)
+        self.assertEqual((hook["start"], hook["end"]), (1.6, 2.6))
+
+    def test_tags_do_not_widen_the_hook(self):
+        words = self.words + [{"word": "[Laughter]", "start": 3.3, "end": 6.0}]
+        hook = snap_hook_to_words({"start": 1.0, "end": 4.0, "mode": "repeat"}, words)
+        self.assertEqual(hook["end"], 4.0)
+
     def test_edges_in_gaps_are_left_alone(self):
         hook = snap_hook_to_words({"start": 1.7, "end": 2.5, "mode": "move"}, self.words)
         self.assertEqual((hook["start"], hook["end"]), (1.7, 2.5))
