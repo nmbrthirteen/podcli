@@ -624,6 +624,15 @@ class FaceBandsTests(unittest.TestCase):
         self.assertAlmostEqual(band["top"], 450 / 1920, places=4)
         self.assertAlmostEqual(band["bottom"], 1340 / 1920, places=4)
 
+    def test_stacked_faces_get_a_band_each_so_the_gap_stays_free(self):
+        top = {"cx": 540, "cy": 380, "fw": 300, "fh": 320, "mouth_y": 470}
+        bottom = {"cx": 540, "cy": 1350, "fw": 300, "fh": 320, "mouth_y": 1440}
+        bands = self.bands([(0.5, [top, bottom])], 1920)
+        self.assertEqual(len(bands), 2)
+        self.assertEqual({b["t"] for b in bands}, {0.5})
+        self.assertAlmostEqual(bands[0]["bottom"], 540 / 1920, places=4)
+        self.assertAlmostEqual(bands[1]["top"], 1190 / 1920, places=4)
+
     def test_clamped_to_the_frame_and_safe_without_landmarks(self):
         faces = [{"cx": 540, "cy": 1800, "fw": 600, "fh": 800}]
         [band] = self.bands([(0.0, faces)], 1920)

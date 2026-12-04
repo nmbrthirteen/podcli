@@ -20,9 +20,11 @@ export interface FaceBand {
   mouth?: number;
 }
 
-/** A caption group that first shows at `start`, `lines` lines tall. */
+/** A caption group on screen from `start` until `end`, `lines` lines tall. */
 export interface CaptionSpan {
   start: number;
+  /** When it leaves the screen. Without it, the group counts as an instant at `start`. */
+  end?: number;
   lines: number;
 }
 
@@ -42,6 +44,14 @@ export interface PlacementFrame {
   lineGap: number;
   /** Clearance kept between the block and a mouth. */
   gap: number;
+  /** Height the block adds once around its lines: a box's padding, a stroke. */
+  padding?: number;
+  /**
+   * Where the block's middle rests, in px above the frame's foot, when a
+   * layout wants the words somewhere other than the style's margin: on the
+   * seam of a split, between the two faces.
+   */
+  center?: number;
 }
 
 /** Share of a shot's samples a position has to keep the mouth clear in. */
@@ -57,7 +67,51 @@ export const HOLD = 3;
 const SAMPLE_GAP = 0.75;
 
 const blockHeight = (lines: number, frame: PlacementFrame) =>
-  lines * frame.lineHeight + Math.max(0, lines - 1) * frame.lineGap;
+  lines * frame.lineHeight + Math.max(0, lines - 1) * frame.lineGap + (frame.padding ?? 0);
+
+/** Where a block of `lines` rests when nothing moves it: its bottom margin in px. */
+const restingBottom = (lines: number, frame: PlacementFrame) =>
+  frame.center == null ? frame.defaultBottom : frame.center - blockHeight(lines, frame) / 2;
+
+/**
+ * How many rows these words wrap to in a box `width` px wide.
+ *
+ * The browser wraps by word, so a short count from the total length alone
+ * would miss the row a long word pushes down. Glyph width is an average,
+ * `em` of the font size per character: close enough to tell one row from two.
+ *
+ * `breakWords` matches a renderer with overflowWrap "anywhere", which breaks a
+ * word longer than the row across rows. Without it the word keeps one row and
+ * runs past its edge.
+ */
+export function wrappedRows(
+  words: string[],
+  fontSize: number,
+  width: number,
+  em: number,
+  breakWords = true,
+): number {
+  const fits = Math.max(1, Math.floor(width / (fontSize * em)));
+  let rows = 1;
+  let used = 0;
+
+  for (const word of words) {
+    const length = word.trim().length;
+
+    if (used > 0 && used + 1 + length <= fits) {
+      used += 1 + length;
+      continue;
+    }
+
+    const spill = breakWords ? Math.floor(Math.max(0, length - 1) / fits) : 0;
+
+    if (used > 0) rows += 1;
+    rows += spill;
+    used = length - spill * fits;
+  }
+
+  return rows;
+}
 
 /** Whether a block resting `bottom` px above the frame's foot keeps off this mouth. */
 const clearsMouth = (bottom: number, lines: number, face: FaceBand, frame: PlacementFrame) => {
@@ -94,8 +148,8 @@ const underNose = (faces: FaceBand[], lines: number, frame: PlacementFrame): num
 /**
  * One position for these samples.
  *
- * The lowest band in the safe area, the style's own margin, when it keeps the
- * mouth clear in nine samples of ten. Moving the block up only brings it
+ * The resting band, the style's own margin or a layout's centre line, when
+ * it keeps the mouth clear in nine samples of ten. Moving the block up only brings it
  * closer to the mouth, so no higher band under the chin can do better. A
  * close-up that fills the frame can still fit the words between nose and
  * mouth; that spot is taken only when it clears the mouth as often.
@@ -103,7 +157,7 @@ const underNose = (faces: FaceBand[], lines: number, frame: PlacementFrame): num
  * under the app's own header.
  */
 export function chooseBand(faces: FaceBand[], lines: number, frame: PlacementFrame): number {
-  const low = frame.defaultBottom;
+  const low = restingBottom(lines, frame);
 
   if (share(low, lines, faces, frame) >= STEADY_SHARE) return low;
 
@@ -182,8 +236,12 @@ export function holdsForShot(
  * `cuts` are the clip times where the crop jumps or the layout switches;
  * between two of them is one shot, and a single-camera tracked clip is one
  * shot from end to end. Every group in a shot shares its position, sized for
- * the tallest group in it. A shot no face was seen in gets null, and the
- * caller places it as it would a clip with no face samples.
+ * the tallest group in it. A shot no face was seen in rests on the layout's
+ * centre line when it has one. Otherwise it gets null, and the caller places
+ * it as it would a clip with no face samples.
+ *
+ * A group still on screen after a cut takes, of the positions its shots hold,
+ * the one that keeps the mouth clear in the most samples of its worst shot.
  */
 export function placeCaptionGroups(
   spans: CaptionSpan[],
@@ -197,22 +255,55 @@ export function placeCaptionGroups(
   const shots = edges.slice(0, -1).map((from, k) => {
     const to = edges[k + 1];
     const seen = faces.filter((f) => f.t >= from && f.t < to).sort((a, b) => a.t - b.t);
-    const lines = Math.max(1, ...spans.flatMap((s) => (shotOf(s.start) === k ? [s.lines] : [])));
+    // A group that crosses into this shot from the one before is on screen here too.
+    const onScreen = (s: CaptionSpan) => s.start < to && (s.end != null ? s.end > from : s.start >= from);
+    const lines = Math.max(1, ...spans.flatMap((s) => (onScreen(s) ? [s.lines] : [])));
 
-    return seen.length === 0 ? null : holdsForShot(from, seen, lines, frame);
+    return { lines, holds: seen.length === 0 ? null : holdsForShot(from, seen, lines, frame) };
   });
 
-  return spans.map((span) => {
-    const holds = shots[shotOf(span.start)];
+  const bottomIn = (k: number, span: CaptionSpan, at: number): number | null => {
+    const { lines, holds } = shots[k];
 
-    if (!holds) return null;
+    if (!holds) return frame.center == null ? null : restingBottom(span.lines, frame);
 
     let bottom = holds[0].bottom;
 
     for (const hold of holds) {
-      if (hold.from <= span.start) bottom = hold.bottom;
+      if (hold.from <= at) bottom = hold.bottom;
+    }
+
+    // On a centre line a shorter group keeps the same middle as the tallest.
+    if (frame.center != null) {
+      bottom += (blockHeight(lines, frame) - blockHeight(span.lines, frame)) / 2;
     }
 
     return bottom;
+  };
+
+  return spans.map((span) => {
+    const first = shotOf(span.start);
+    const end = span.end ?? span.start;
+    const crossed: number[] = [first];
+
+    for (let k = first + 1; k < shots.length && edges[k] < end; k += 1) crossed.push(k);
+
+    const options = crossed.flatMap((k) => {
+      const bottom = bottomIn(k, span, Math.max(span.start, edges[k]));
+
+      return bottom == null ? [] : [bottom];
+    });
+
+    if (crossed.length === 1 || options.length === 0) return bottomIn(first, span, span.start);
+
+    const shown = crossed.flatMap((k) => {
+      const seen = faces.filter((f) => f.t >= Math.max(span.start, edges[k]) && f.t < Math.min(end, edges[k + 1]));
+
+      return seen.length > 0 ? [seen] : [];
+    });
+
+    const worst = (bottom: number) => Math.min(1, ...shown.map((seen) => share(bottom, span.lines, seen, frame)));
+
+    return options.reduce((best, bottom) => (worst(bottom) > worst(best) ? bottom : best));
   });
 }

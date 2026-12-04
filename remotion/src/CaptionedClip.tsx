@@ -36,6 +36,8 @@ export interface CaptionedClipProps {
   faces?: FaceBand[] | null;
   /** Clip seconds where the crop jumps or the layout switches. */
   shotCuts?: number[];
+  /** Where the captions' middle rests, as a share of the frame height from the top. */
+  captionAnchor?: number | null;
   /** Face height as a fraction of the frame, when one was measured. */
   faceH?: number | null;
   captionPosition?: CaptionPosition;
@@ -70,6 +72,7 @@ export const CaptionedClip: React.FC<CaptionedClipProps> = ({
   faceY,
   faces,
   shotCuts,
+  captionAnchor,
   faceH,
   captionPosition = "auto",
   captionScale: captionSize = 1,
@@ -211,11 +214,13 @@ export const CaptionedClip: React.FC<CaptionedClipProps> = ({
         <StyledCaptions theme={theme} words={words} style={captionStyle} />
       ) : voice.name === "branded" ? (
         <BrandedCaptions words={words} style={captionStyle} faceY={faceY} faces={faces}
-          shotCuts={shotCuts} captionPosition={captionPosition} hasLogo={Boolean(logoSrc)}
+          shotCuts={shotCuts} captionAnchor={captionAnchor} captionPosition={captionPosition}
+          hasLogo={Boolean(logoSrc)}
           logoPosition={logoPosition} singleLine={singleLine} />
       ) : (
         <CaptionComponent words={words} style={captionStyle} motion={captionMotion}
-          singleLine={singleLine} />
+          singleLine={singleLine} faces={faces} shotCuts={shotCuts} captionAnchor={captionAnchor}
+          captionPosition={captionPosition} />
       )}
       {theme && nameCard?.title && (
         <StyledNameCard

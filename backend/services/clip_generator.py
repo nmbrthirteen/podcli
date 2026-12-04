@@ -27,8 +27,6 @@ from services.encoder import DELIVERY_BUFSIZE, DELIVERY_MAXRATE
 from services.video_processor import (
     cut_segment,
     cut_multi_segment,
-    crop_to_vertical,
-    fit_to_frame,
     burn_captions,
     normalize_audio,
     concat_outro,
@@ -45,6 +43,7 @@ from services.opening_hook import (
 )
 from config.caption_styles import get_style
 from services.formats import get_format
+from services.layouts import cameras_for, frame_clip
 from services.media_probe import (
     align_av_duration,
     ffmpeg_timeout,
@@ -874,12 +873,16 @@ def _render_with_remotion(
     captions: bool = True,
     duration: Optional[float] = None,
     shot_cuts: Optional[list] = None,
+    caption_anchor: Optional[float] = None,
 ) -> tuple[bool, Optional[str]]:
     """
     Render captions using Remotion. Returns (success, optional_prores_overlay_path).
 
     shot_cuts: times, in clip seconds, where the crop jumps or the layout
     switches. The captions hold one position between them.
+    caption_anchor: where the captions' middle rests by default, as a share of
+    the frame height from the top, for a layout that wants them off the
+    style's margin. None keeps the margin.
     """
     global _remotion_available
     import subprocess
@@ -974,6 +977,7 @@ def _render_with_remotion(
             "faceY": face_y_norm,  # normalized face center Y (0-1), null if unknown
             "faces": face_samples,  # [{t, top, bottom, nose, lips, mouth}], fractions of the frame height
             "shotCuts": shot_cuts or [],
+            "captionAnchor": caption_anchor,
         }
         with open(words_file, "w", encoding="utf-8") as f:
             json.dump(payload, f)
@@ -1296,6 +1300,7 @@ def generate_clip(
     theme: Optional[dict] = None,
     captions: bool = True,
     write_subtitles: Optional[bool] = None,
+    layout: str = "auto",
     progress_callback: Optional[Callable[[int, str], None]] = None,
 ) -> dict:
     """
@@ -1308,6 +1313,7 @@ def generate_clip(
         caption_style: "hormozi", "karaoke", "subtle", or "branded"
         crop_strategy: "center", "face", "speaker", or "speaker-hardcut"
         format: "vertical", "horizontal", or "square"
+        layout: "auto", "speaker", "split", "inset" or "wide"; see services/layouts.py
         transcript_words: Word-level timestamps from transcription
         title: Clip title (used in filename)
         output_dir: Where to save the final clip (defaults to temp)
@@ -1506,21 +1512,23 @@ def generate_clip(
 
         cropped_path = os.path.join(work_dir, "cropped.mp4")
         crop_report: dict = {}
-        with timed("render", "crop", strategy=crop_strategy if spec.reframe else "fit"):
-            if spec.reframe:
-                crop_to_vertical(
-                    segment_path, cropped_path,
-                    strategy=crop_strategy,
-                    transcript_words=crop_words,
-                    clip_start=crop_clip_start,
-                    face_map=face_map,
-                    crop_keyframes=playback_keyframes,
-                    target_dims=spec.dims,
-                    report=crop_report,
-                )
-            else:
-                fit_to_frame(segment_path, cropped_path, target_dims=spec.dims)
-                crop_report["strategy_used"] = "fit"
+        cameras = cameras_for(layout, video_path, play_ranges or [{"start": start_second, "end": end_second}])
+        with timed("render", "crop", strategy=crop_strategy if spec.reframe else "fit", layout=layout):
+            frame_clip(
+                segment_path, cropped_path,
+                layout=layout,
+                target_dims=spec.dims,
+                reframe=spec.reframe,
+                report=crop_report,
+                strategy=crop_strategy,
+                transcript_words=crop_words,
+                clip_start=crop_clip_start,
+                face_map=face_map,
+                crop_keyframes=playback_keyframes,
+                cameras=cameras,
+                logo_corner=logo_position[4:] if logo_path and logo_position.startswith("top-") else None,
+                logo_scale=logo_scale,
+            )
 
         # Only Remotion draws the name card, and --fast forces the ASS renderer,
         # which cannot. Refusing beats returning a clip that quietly lacks the
@@ -1634,6 +1642,7 @@ def generate_clip(
                         captions=captions,
                         duration=duration,
                         shot_cuts=crop_report.get("shot_cuts"),
+                        caption_anchor=crop_report.get("caption_anchor"),
                     )
 
                 if not remotion_ok and not captions:
@@ -1917,6 +1926,8 @@ def generate_clip(
             "caption_style": caption_style,
             "crop_strategy": crop_strategy,
             "crop_strategy_used": crop_report.get("strategy_used"),
+            "layout": layout,
+            "layout_used": crop_report.get("layout_used"),
             "format": spec.name,
             **sidecar_paths,
         }
@@ -1925,7 +1936,9 @@ def generate_clip(
         out["bookend_overlaps"] = bookend_overlaps
         if hook:
             out["hook"] = hook
-        warnings = [w for w in (caption_warning, length_warning, glyph_warning) if w]
+        warnings = [
+            w for w in (caption_warning, length_warning, glyph_warning, crop_report.get("layout_warning")) if w
+        ]
         if warnings:
             out["warning"] = "; ".join(warnings)
         if keep_caption_overlay and caption_overlay_path and os.path.exists(caption_overlay_path):

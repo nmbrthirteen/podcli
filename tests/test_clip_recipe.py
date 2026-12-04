@@ -148,6 +148,35 @@ class SnapshotEditedFileTests(unittest.TestCase):
                 self.assertEqual(json.load(fh)["words"], [{"word": "a"}])
 
 
+class LayoutTests(unittest.TestCase):
+    def test_layout_round_trips_through_set_save_and_render(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            open(os.path.join(tmp, "episode.mp4"), "wb").close()
+            recipe = clip_recipe.apply_changes(_recipe(tmp), {"layout": clip_recipe.parse_value("split")})
+            self.assertEqual(recipe["settings"]["layout"], "split")
+            recipe["words"] = clip_recipe.snapshot_words(tmp, [], None)
+            new_output = os.path.join(tmp, "v2.mp4")
+            with mock.patch("services.clip_generator.generate_clip", return_value={"output_path": new_output}) as generate, \
+                    mock.patch("services.clip_generator.keep_existing_outputs"):
+                _, path = clip_recipe.render(recipe)
+            self.assertEqual(generate.call_args.kwargs["layout"], "split")
+            self.assertEqual(clip_recipe.load(path)["settings"]["layout"], "split")
+
+    def test_a_recipe_without_a_layout_renders_auto(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertNotIn("layout", _recipe(tmp)["settings"])
+
+    def test_an_unknown_layout_is_refused_before_rendering(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                clip_recipe.apply_changes(_recipe(tmp), {"layout": "grid"})
+
+    def test_none_drops_the_layout_back_to_auto(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            recipe = clip_recipe.apply_changes(_recipe(tmp), {"layout": "inset"})
+            self.assertNotIn("layout", clip_recipe.apply_changes(recipe, {"layout": None})["settings"])
+
+
 class ParseValueTests(unittest.TestCase):
     def test_reads_json_and_falls_back_to_text(self):
         self.assertEqual(clip_recipe.parse_value("0.3"), 0.3)

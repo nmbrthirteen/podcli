@@ -143,11 +143,15 @@ def face_bands(detections: list, frame_height: int, min_share: float = 0.5) -> l
     """Where faces sit vertically, per sample, as fractions of the frame height.
 
     detections: [(t, faces)] from detect_faces. Returns [{t, top, bottom,
-    nose, lips, mouth}], one per sample that saw a face, spanning every face
+    nose, lips, mouth}] for every sample that saw a face, spanning the faces
     at least min_share as wide as the largest: a small face far behind the
     speaker is not one the captions need to keep off. When the landmarks gave
     them, nose is the lowest nose tip, lips the highest point a mouth reaches
     and mouth the lowest.
+
+    Faces side by side share one band. Faces stacked one above the other, as
+    in a split layout, get a band each at the same t, so the gap between them
+    stays free for the captions.
     """
     bands = []
     if frame_height <= 0:
@@ -156,25 +160,35 @@ def face_bands(detections: list, frame_height: int, min_share: float = 0.5) -> l
         if not faces:
             continue
         widest = max(f["fw"] for f in faces)
-        kept = [f for f in faces if f["fw"] >= widest * min_share]
-        top = min(f["cy"] - f["fh"] / 2 for f in kept) / frame_height
-        bottom = max(f["cy"] + f["fh"] / 2 for f in kept) / frame_height
-        band = {
-            "t": round(t, 3),
-            "top": round(max(0.0, top), 4),
-            "bottom": round(min(1.0, bottom), 4),
-        }
-        noses = [f["nose_y"] for f in kept if f.get("nose_y") is not None]
-        if noses:
-            band["nose"] = round(min(1.0, max(noses) / frame_height), 4)
-        lips = [f["lip_y"] - f["fh"] * _LIP_REACH for f in kept if f.get("lip_y") is not None]
-        if lips:
-            band["lips"] = round(max(0.0, min(lips) / frame_height), 4)
-        mouths = [f["mouth_y"] + f["fh"] * _MOUTH_REACH for f in kept if f.get("mouth_y") is not None]
-        if mouths:
-            band["mouth"] = round(min(1.0, max(mouths) / frame_height), 4)
-        bands.append(band)
+        kept = sorted((f for f in faces if f["fw"] >= widest * min_share), key=lambda f: f["cy"] - f["fh"] / 2)
+        rows: list[list[dict]] = []
+        for face in kept:
+            if rows and face["cy"] - face["fh"] / 2 < max(f["cy"] + f["fh"] / 2 for f in rows[-1]):
+                rows[-1].append(face)
+            else:
+                rows.append([face])
+        bands.extend(_band(t, row, frame_height) for row in rows)
     return bands
+
+
+def _band(t: float, faces: list[dict], frame_height: int) -> dict:
+    top = min(f["cy"] - f["fh"] / 2 for f in faces) / frame_height
+    bottom = max(f["cy"] + f["fh"] / 2 for f in faces) / frame_height
+    band = {
+        "t": round(t, 3),
+        "top": round(max(0.0, top), 4),
+        "bottom": round(min(1.0, bottom), 4),
+    }
+    noses = [f["nose_y"] for f in faces if f.get("nose_y") is not None]
+    if noses:
+        band["nose"] = round(min(1.0, max(noses) / frame_height), 4)
+    lips = [f["lip_y"] - f["fh"] * _LIP_REACH for f in faces if f.get("lip_y") is not None]
+    if lips:
+        band["lips"] = round(max(0.0, min(lips) / frame_height), 4)
+    mouths = [f["mouth_y"] + f["fh"] * _MOUTH_REACH for f in faces if f.get("mouth_y") is not None]
+    if mouths:
+        band["mouth"] = round(min(1.0, max(mouths) / frame_height), 4)
+    return band
 
 
 def sample_face_bands(video_path: str, step: float = 0.25, workers: int = 4) -> list[dict]:

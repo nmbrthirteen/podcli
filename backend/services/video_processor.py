@@ -65,6 +65,7 @@ from services.captions_burn import (
 from services.local_reframe import (
     detect_local_speaker_reframe_plan as _detect_local_speaker_reframe_plan,
 )
+from services.layouts import Box, blurred_fit_graph, even
 import sys
 
 
@@ -272,6 +273,7 @@ def crop_to_vertical(
     crop_keyframes: list = None,
     target_dims: tuple = (1080, 1920),
     report: Optional[dict] = None,
+    sampled: Optional[tuple[list, float]] = None,
 ) -> str:
     """
     Crop/scale video to 1080x1920 (9:16 vertical).
@@ -292,6 +294,7 @@ def crop_to_vertical(
             A face or speaker request with speaker labels in the clip reports speaker.
             report["shot_cuts"] lists the times, in clip seconds, where the crop
             jumps to a new framing or the layout switches.
+    sampled: sample_clip_faces' result, when the caller already sampled faces.
     """
     width, height = get_dimensions(input_path)
 
@@ -443,6 +446,7 @@ def crop_to_vertical(
                 transcript_words, clip_start,
                 face_map=face_map,
                 cuts=track_cuts,
+                sampled=sampled,
             )
             if result:
                 log_event("crop", "chose=speaker-track", speakers=len(speakers_in_clip))
@@ -494,6 +498,7 @@ def crop_to_vertical(
             transcript_words, clip_start,
             face_map=face_map,
             cuts=track_cuts,
+            sampled=sampled,
         )
         if result:
             log_event("crop", "chose=face-track")
@@ -516,13 +521,11 @@ def crop_to_vertical(
                     reason="no face map, no speaker labels and no face found in this window",
                 )
             # Wide source with no face detected: blurred background + sharp center.
-            # Scales source to fill 9:16 height → blur → overlay sharp fit-to-width.
-            vf_complex = (
-                f"split[bg][fg];"
-                f"[bg]{_scale(-2, target_h, input_path)},crop={target_w}:{target_h}:(iw-{target_w})/2:0,"
-                f"boxblur=25:3[bbg];"
-                f"[fg]{_scale(target_w, -2, input_path)}[sfg];"
-                f"[bbg][sfg]overlay=0:(H-h)/2[v]"
+            # The wide layout draws the same picture, darkened.
+            fg_h = even(target_w / source_ratio)
+            vf_complex = blurred_fit_graph(
+                input_path, target_w, target_h,
+                Box(0, even((target_h - fg_h) / 2.0), target_w, fg_h), darken=False,
             )
             return _run_ffmpeg_with_fallback(
                 intermediate=True,
@@ -1442,74 +1445,17 @@ def _dump_crop_path(
         log_event("crop", "dump-failed", level="warn", error=str(exc))
 
 
-def _track_and_crop(
-    input_path: str,
-    output_path: str,
-    width: int,
-    height: int,
-    target_w: int,
-    target_h: int,
-    transcript_words: Optional[list] = None,
-    clip_start: float = 0,
-    face_map: Optional[dict] = None,
-    cuts: Optional[list] = None,
-) -> Optional[str]:
-    """Adaptive face tracking, with any failure reported as "no crop".
+def sample_clip_faces(input_path: str, width: int, height: int) -> Optional[tuple[list, float]]:
+    """Faces through a clip, about ten times a second: ([(t, faces)], duration).
 
-    Every caller already treats None as "this did not work, try something
-    simpler", and the paths behind that are a plain face-map crop and a centre
-    crop. Letting an exception out instead skips all of them and fails the
-    clip: proc.run raises on a timeout even with check=False, so one ffmpeg
-    that hung took a whole render down and left every moment in it marked as
-    never rendered. A badly framed clip is recoverable, a missing one is not.
+    None when OpenCV or the detector is missing, the file will not open, or
+    the clip is under half a second.
     """
-    try:
-        return _track_and_crop_inner(
-            input_path, output_path, width, height, target_w, target_h,
-            transcript_words, clip_start, face_map, cuts,
-        )
-    except Exception as exc:
-        log_event(
-            "crop", "track_failed", level="warn",
-            error=f"{type(exc).__name__}: {exc}",
-        )
-        return None
-
-
-def _track_and_crop_inner(
-    input_path: str,
-    output_path: str,
-    width: int,
-    height: int,
-    target_w: int,
-    target_h: int,
-    transcript_words: Optional[list] = None,
-    clip_start: float = 0,
-    face_map: Optional[dict] = None,
-    cuts: Optional[list] = None,
-) -> Optional[str]:
-    """
-    Adaptive face tracking with sticky visual tracks and heavy-tripod movement.
-
-    Works for both split-screen and single-camera layouts:
-    1. Dense face sampling (~10 fps) with YuNet
-    2. Clip-local face tracks (OpenShorts-style identity stickiness)
-    3. One chosen visual track per merged speaker turn
-    4. Heavy-tripod camera movement with a safe zone
-    5. Vertical position fixed for full-height crop
-
-    cuts, when passed, is filled with the times the crop jumps to a new
-    framing or the layout switches.
-    """
-    if cuts is None:
-        cuts = []
     try:
         import cv2
-        from services.face_detector import create_detector, detect_faces
+        from services.face_detector import create_detector
     except ImportError:
         return None
-
-    target_ratio = target_w / target_h  # 0.5625
 
     cap = cv2.VideoCapture(input_path)
     if not cap.isOpened():
@@ -1608,6 +1554,82 @@ def _track_and_crop_inner(
         t_fields["detect_ms"] = detect_ns // 1_000_000
 
     cap.release()
+
+    return detections, duration
+
+
+def _track_and_crop(
+    input_path: str,
+    output_path: str,
+    width: int,
+    height: int,
+    target_w: int,
+    target_h: int,
+    transcript_words: Optional[list] = None,
+    clip_start: float = 0,
+    face_map: Optional[dict] = None,
+    cuts: Optional[list] = None,
+    sampled: Optional[tuple[list, float]] = None,
+) -> Optional[str]:
+    """Adaptive face tracking, with any failure reported as "no crop".
+
+    Every caller already treats None as "this did not work, try something
+    simpler", and the paths behind that are a plain face-map crop and a centre
+    crop. Letting an exception out instead skips all of them and fails the
+    clip: proc.run raises on a timeout even with check=False, so one ffmpeg
+    that hung took a whole render down and left every moment in it marked as
+    never rendered. A badly framed clip is recoverable, a missing one is not.
+    """
+    try:
+        return _track_and_crop_inner(
+            input_path, output_path, width, height, target_w, target_h,
+            transcript_words, clip_start, face_map, cuts, sampled,
+        )
+    except Exception as exc:
+        log_event(
+            "crop", "track_failed", level="warn",
+            error=f"{type(exc).__name__}: {exc}",
+        )
+        return None
+
+
+def _track_and_crop_inner(
+    input_path: str,
+    output_path: str,
+    width: int,
+    height: int,
+    target_w: int,
+    target_h: int,
+    transcript_words: Optional[list] = None,
+    clip_start: float = 0,
+    face_map: Optional[dict] = None,
+    cuts: Optional[list] = None,
+    sampled: Optional[tuple[list, float]] = None,
+) -> Optional[str]:
+    """
+    Adaptive face tracking with sticky visual tracks and heavy-tripod movement.
+
+    Works for both split-screen and single-camera layouts:
+    1. Dense face sampling (~10 fps) with YuNet
+    2. Clip-local face tracks (OpenShorts-style identity stickiness)
+    3. One chosen visual track per merged speaker turn
+    4. Heavy-tripod camera movement with a safe zone
+    5. Vertical position fixed for full-height crop
+
+    cuts, when passed, is filled with the times the crop jumps to a new
+    framing or the layout switches. sampled is sample_clip_faces' result,
+    when the caller already has it.
+    """
+    if cuts is None:
+        cuts = []
+
+    target_ratio = target_w / target_h  # 0.5625
+
+    if sampled is None:
+        sampled = sample_clip_faces(input_path, width, height)
+    if sampled is None:
+        return None
+    detections, duration = sampled
 
     if not detections:
         return None

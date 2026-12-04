@@ -9,8 +9,9 @@ import {
   captionScale, LOGO_CAPTION_GAP, LOGO_HEIGHT, LOGO_INSET, safeFor,
 } from "../types";
 import { buildChunks, activeChunkAt, splitCaptionLines } from "../chunks";
-import { placeCaptionGroups } from "../placement";
 import type { FaceBand } from "../placement";
+import { brandedRows } from "./caption-rows";
+import { useCaptionBottoms } from "./use-caption-bottoms";
 
 interface Props {
   words: Word[];
@@ -20,6 +21,8 @@ interface Props {
   faces?: FaceBand[] | null;
   /** Clip seconds where the crop jumps or the layout switches. */
   shotCuts?: number[];
+  /** Where the captions' middle rests, as a share of the frame height from the top. */
+  captionAnchor?: number | null;
   captionPosition?: CaptionPosition;
   /**
    * Whether a logo is on the frame, and where. The mark itself is drawn by
@@ -36,8 +39,8 @@ const MAX_CHARS_PER_CHUNK = 18;
 const LINE_HEIGHT = 1.25;
 const LINE_GAP = 8;
 const PILL_PAD = 4;
-const FACE_GAP = 24;
 const FLOOR = 80;
+const CAPTION_INSET = 60;
 
 /**
  * Active pill rendered as an absolutely positioned background behind the word.
@@ -147,6 +150,7 @@ export const BrandedCaptions: React.FC<Props> = ({
   faceY,
   faces,
   shotCuts,
+  captionAnchor,
   captionPosition = "auto",
   hasLogo = false,
   logoPosition = "top-left",
@@ -194,27 +198,23 @@ export const BrandedCaptions: React.FC<Props> = ({
 
   const fontSize = scaledStyle.fontSize;
 
-  const placements = useMemo(() => {
-    if (captionPosition !== "auto" || !faces || faces.length === 0) return null;
+  const rows = useMemo(() => chunks.map((chunk) => brandedRows(
+    chunk.words.map((w) => w.word), singleLine, fontSize, width - 2 * CAPTION_INSET * s,
+  )), [chunks, singleLine, fontSize, width, s]);
 
-    return placeCaptionGroups(
-      chunks.map((chunk) => ({
-        start: chunk.start,
-        lines: splitCaptionLines(chunk.words, 2, singleLine)[1].length > 0 ? 2 : 1,
-      })),
+  const placements = useCaptionBottoms(
+    chunks,
+    rows,
+    { lineHeight: fontSize * LINE_HEIGHT + 2 * PILL_PAD * s, lineGap: LINE_GAP * s },
+    {
       faces,
-      {
-        height,
-        defaultBottom: bottomLogo ? Math.max(baseMargin, logoFloor) : baseMargin,
-        ceiling: Math.max(safeFor(width, height).top * s, topLogo ? logoFloor : 0),
-        lineHeight: fontSize * LINE_HEIGHT + 2 * PILL_PAD * s,
-        lineGap: LINE_GAP * s,
-        gap: FACE_GAP * s,
-      },
       shotCuts,
-    );
-  }, [chunks, faces, shotCuts, captionPosition, singleLine, height, width, s, fontSize,
-    baseMargin, bottomLogo, topLogo, logoFloor]);
+      captionPosition,
+      anchor: captionAnchor,
+      defaultBottom: bottomLogo ? Math.max(baseMargin, logoFloor) : baseMargin,
+      ceiling: Math.max(safeFor(width, height).top * s, topLogo ? logoFloor : 0),
+    },
+  );
 
   const placed = activeChunk && placements ? placements[chunks.indexOf(activeChunk)] : null;
   const captionBottom = placed ?? dynamicMargin;
@@ -229,8 +229,8 @@ export const BrandedCaptions: React.FC<Props> = ({
             style={{
               position: "absolute",
               bottom: captionBottom,
-              left: 60 * s,
-              right: 60 * s,
+              left: CAPTION_INSET * s,
+              right: CAPTION_INSET * s,
               display: "flex",
               flexDirection: "column",
               alignItems: "center",

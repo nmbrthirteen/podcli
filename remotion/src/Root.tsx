@@ -62,6 +62,7 @@ const inputProps = getInputProps() as {
   faceY?: number | null;
   faces?: FaceBand[] | null;
   shotCuts?: number[];
+  captionAnchor?: number | null;
   captionPosition?: CaptionPosition;
   captionFontScale?: number;
   logoPosition?: LogoPosition;
@@ -146,6 +147,7 @@ export const RemotionRoot: React.FC = () => {
           faceY: inputProps.faceY ?? null,
           faces: inputProps.faces ?? null,
           shotCuts: inputProps.shotCuts ?? [],
+          captionAnchor: inputProps.captionAnchor ?? null,
           nameCard: inputProps.nameCard ?? null,
           captionPosition,
           logoPosition: inputProps.logoPosition || "top-left",

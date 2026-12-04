@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { chooseBand, placeCaptionGroups } from "./placement";
+import { chooseBand, placeCaptionGroups, wrappedRows } from "./placement";
 import type { CaptionSpan, FaceBand, PlacementFrame } from "./placement";
 
 // Branded at 1080x1920: 420 margin, 100px type at 1.25 line height.
@@ -65,6 +65,13 @@ describe("chooseBand", () => {
 });
 
 describe("placeCaptionGroups", () => {
+  it("uses the crossing group's height in both shots", () => {
+    const faces = [...held({ ...MEDIUM, mouth: 0.48 }, 0, 10), ...held({ ...CLOSE, lips: 0.71 }, 10, 20)];
+    const placed = placeCaptionGroups([{ start: 9, end: 11.5, lines: 2 }], faces, FRAME, [10]);
+
+    expect(placed[0]).toBeCloseTo(590);
+  });
+
   it("holds the low band through a steady medium shot", () => {
     const placed = placeCaptionGroups(groups(0, 20, 2), held(MEDIUM, 0, 20), FRAME);
 
@@ -101,6 +108,20 @@ describe("placeCaptionGroups", () => {
       if (span.start < 10) expect(placed[i]).toBe(420);
       else expect(placed[i]).toBeCloseTo(UNDER_NOSE);
     });
+  });
+
+  it("clears the mouth in every shot a group stays on screen through", () => {
+    const faces = [...held(MEDIUM, 0, 10), ...held(CLOSE, 10, 20)];
+    const placed = placeCaptionGroups([{ start: 9, end: 11.5, lines: 1 }], faces, FRAME, [10]);
+
+    expect(placed[0]).toBeCloseTo(UNDER_NOSE);
+  });
+
+  it("keeps its own shot's position when a group leaves at the cut", () => {
+    const faces = [...held(MEDIUM, 0, 10), ...held(CLOSE, 10, 20)];
+    const placed = placeCaptionGroups([{ start: 9, end: 10, lines: 1 }], faces, FRAME, [10]);
+
+    expect(placed[0]).toBe(420);
   });
 
   it("holds against a one second blip", () => {
@@ -151,5 +172,98 @@ describe("placeCaptionGroups", () => {
     expect(placed[0]).toBeCloseTo(UNDER_NOSE);
     expect(placed[1]).toBeNull();
     expect(placeCaptionGroups([{ start: 1, lines: 1 }], [], FRAME)).toEqual([null]);
+  });
+});
+
+// Outline at 1080x1920: 460 margin, 96px type at 1.1, a 12.5px stroke.
+const OUTLINE: PlacementFrame = {
+  height: 1920,
+  defaultBottom: 460,
+  ceiling: 200,
+  lineHeight: 105.6,
+  lineGap: 2,
+  gap: 24,
+  padding: 12.48,
+};
+
+// Hormozi at 1080x1920: one box, 90px type at 1.2, 14px padding above and below.
+const HORMOZI: PlacementFrame = {
+  height: 1920,
+  defaultBottom: 400,
+  ceiling: 200,
+  lineHeight: 108,
+  lineGap: 0,
+  gap: 24,
+  padding: 28,
+};
+
+describe("wrappedRows", () => {
+  it("keeps words that fit on one row", () => {
+    expect(wrappedRows(["the", "whole", "thing"], 100, 960, 0.55)).toBe(1);
+  });
+
+  it("starts a row when the next word does not fit", () => {
+    // 17 characters fit a row at 100px and 0.55em.
+    expect(wrappedRows(["every", "single", "school", "kills", "it"], 100, 960, 0.55)).toBe(2);
+  });
+
+  it("breaks a word longer than the row across rows", () => {
+    expect(wrappedRows(["a", "x".repeat(40)], 100, 960, 0.55)).toBe(4);
+  });
+
+  it("keeps a word longer than the row on one row when words do not break", () => {
+    expect(wrappedRows(["a", "x".repeat(40), "b"], 100, 960, 0.55, false)).toBe(3);
+  });
+});
+
+describe("block heights per style", () => {
+  it("counts a box's padding once when it sits under the nose", () => {
+    const bottom = chooseBand(held(CLOSE, 0, 5), 1, HORMOZI);
+
+    expect(bottom).toBeCloseTo(1920 - CLOSE.nose! * 1920 - 108 - 28);
+  });
+
+  it("fits one outline row under the nose and keeps a four-row sentence low", () => {
+    expect(chooseBand(held(CLOSE, 0, 5), 1, OUTLINE)).toBeGreaterThan(OUTLINE.defaultBottom);
+    expect(chooseBand(held(CLOSE, 0, 5), 4, OUTLINE)).toBe(OUTLINE.defaultBottom);
+  });
+
+  it("sizes each shot for its tallest sentence", () => {
+    const placed = placeCaptionGroups(
+      [{ start: 1, lines: 1 }, { start: 3, lines: 4 }, { start: 12, lines: 1 }],
+      [...held(CLOSE, 0, 10), ...held(CLOSE, 10, 20)],
+      OUTLINE,
+      [10],
+    );
+
+    expect(placed[0]).toBe(OUTLINE.defaultBottom);
+    expect(placed[1]).toBe(OUTLINE.defaultBottom);
+    expect(placed[2]).toBeGreaterThan(OUTLINE.defaultBottom);
+  });
+});
+
+// Branded on a split: the captions rest on the seam between the two faces.
+const SEAM: PlacementFrame = { ...FRAME, center: 960 };
+
+// The top person's face in the top half, the bottom person's in the bottom.
+const TOP: Face = { top: 0.1, bottom: 0.3, nose: 0.22, lips: 0.25, mouth: 0.28 };
+const BOTTOM: Face = { top: 0.6, bottom: 0.8, nose: 0.72, lips: 0.75, mouth: 0.78 };
+
+describe("a centre line", () => {
+  const middle = (bottom: number | null, lines: number) =>
+    SEAM.height - (bottom ?? NaN) - (lines * SEAM.lineHeight + (lines - 1) * SEAM.lineGap) / 2;
+
+  it("rests every group's middle on the seam between stacked faces", () => {
+    const spans = [{ start: 1, lines: 2 }, { start: 3, lines: 1 }, { start: 5, lines: 2 }];
+    const placed = placeCaptionGroups(spans, [...held(TOP, 0, 8), ...held(BOTTOM, 0, 8)], SEAM);
+
+    spans.forEach((span, i) => expect(middle(placed[i], span.lines)).toBeCloseTo(960));
+  });
+
+  it("rests on the seam with no faces at all", () => {
+    const placed = placeCaptionGroups([{ start: 1, lines: 1 }, { start: 2, lines: 2 }], [], SEAM);
+
+    expect(middle(placed[0], 1)).toBeCloseTo(960);
+    expect(middle(placed[1], 2)).toBeCloseTo(960);
   });
 });

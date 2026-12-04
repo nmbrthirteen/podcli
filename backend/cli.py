@@ -79,6 +79,7 @@ def _reveal_in_os(path: str) -> None:
 from config.paths import paths
 from config.server import DEFAULT_PORT, resolve_web_server_port, web_server_url
 from services.formats import FORMATS
+from services.layouts import LAYOUTS
 from presets import DEFAULT_PRESET, MIN_CLIP_DURATION, MAX_CLIP_DURATION, TARGET_CLIP_DURATION_MIN, TARGET_CLIP_DURATION_MAX
 from services.knowledge_base import is_empty as kb_is_empty, kb_files
 
@@ -1214,6 +1215,8 @@ def _emit_process_json(*, json_out, video_path, output_dir, quality, clips, resu
             "end_second": result.get("end_second", clip.get("end_second")),
             "score": clip.get("score"),
             "crop_strategy": result.get("crop_strategy_used"),
+            "layout": result.get("layout_used"),
+            "warning": result.get("warning"),
             "file_size_mb": result.get("file_size_mb"),
             "status": result.get("status", "ok" if path else "error"),
             "error": result.get("error"),
@@ -1360,6 +1363,8 @@ def cmd_process(args):
         config["caption_font_scale"] = round(args.caption_scale * 100)
     if args.crop:
         config["crop_strategy"] = args.crop
+    if getattr(args, "layout", None):
+        config["layout"] = args.layout
     if getattr(args, "format", None):
         config["format"] = args.format
     if getattr(args, "profile", None):
@@ -2582,6 +2587,7 @@ def _render_settings(config: dict) -> dict:
         "theme": config.get("style"),
         "font_family": config.get("font_family"),
         "crop_strategy": config.get("crop_strategy", "face"),
+        "layout": config.get("layout", "auto"),
         "format": config.get("format", "vertical"),
         "logo_path": config.get("logo_path") or None,
         "outro_path": config.get("outro_path") or None,
@@ -4231,6 +4237,8 @@ def cmd_render(args):
         "start_second": result.get("start_second", recipe["start_second"]),
         "end_second": result.get("end_second", recipe["end_second"]),
         "crop_strategy": result.get("crop_strategy_used"),
+        "layout": result.get("layout_used"),
+        "warning": result.get("warning"),
         "file_size_mb": result.get("file_size_mb"),
         "captions": {k: base + "." + k for k in ("srt", "vtt") if base and os.path.exists(base + "." + k)} or None,
     }
@@ -4915,6 +4923,7 @@ def print_help():
     print(f"    {green}-p{reset}, {green}--preset{reset} {gray}<name>{reset}       Load a saved preset")
     print(f"    {green}--caption-style{reset} {gray}<style>{reset}  branded | hormozi | karaoke | outline | subtle")
     print(f"    {green}--crop{reset} {gray}<strategy>{reset}       speaker | speaker-hardcut | face | center")
+    print(f"    {green}--layout{reset} {gray}<layout>{reset}       auto | speaker | split | inset | wide")
     print(f"    {green}--fast{reset}                 Draft mode: tiny Whisper, heuristic clips, low quality")
     print(f"    {green}--logo{reset} {gray}<asset|path>{reset}     Overlay logo image")
     print(f"    {green}--outro{reset} {gray}<asset|path>{reset}    Append outro video")
@@ -5479,6 +5488,11 @@ def main():
     proc.add_argument("--caption-scale", type=float, choices=[0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1.0, 1.05, 1.1, 1.15, 1.2, 1.25, 1.3, 1.35, 1.4, 1.45, 1.5],
                       help="Caption size multiplier (default: 1)")
     proc.add_argument("--crop", choices=["center", "face", "speaker", "speaker-hardcut", "manual"])
+    proc.add_argument("--layout", choices=list(LAYOUTS),
+                      help="How people sit in the frame: speaker (one tracked crop), split (two people, "
+                           "stacked or side by side), inset (the speaker with the other person or the wide "
+                           "camera in a corner), wide (the whole frame over a blurred copy). Default auto: "
+                           "split when two people are on screen for most of a vertical or square clip")
     proc.add_argument("--face-map", dest="face_map", default=None,
                       help="Where the faces sit in this video, as JSON. Skips detection and lets "
                            "speaker framing work on a transcript that carries no speaker labels.")
