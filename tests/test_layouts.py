@@ -170,6 +170,31 @@ class AutoPickTests(unittest.TestCase):
         self.assertEqual(L.one_face_time(frames(pattern), 1920), 0.0)
         self.assertEqual(L.pick_layout(frames(pattern), 1920), "split")
 
+    def test_gaps_of_exactly_a_blink_do_not_count_against_split(self):
+        # Times like 0.5 and 0.8 subtract to just over 0.3 in floating point.
+        missing = [(0.5, 0.8), (1.5, 1.8), (8.0, 8.3), (9.0, 9.3)]
+        times = sorted({round(i * 0.1, 1) for i in range(100)} | {t for gap in missing for t in gap})
+        detections = [
+            (t, [face(400)] if any(a <= t < b for a, b in missing) else [face(400), face(1500)])
+            for t in times
+        ]
+        self.assertEqual(L.one_face_time(detections, 1920), 0.0)
+        self.assertEqual(L.pick_layout(detections, 1920), "split")
+
+    def test_gaps_adding_to_exactly_the_limit_still_pick_split(self):
+        # 0.5 and 2.2 - 1.7 add to just over 1.0 in floating point.
+        missing = [(0.0, 0.5), (1.7, 2.2)]
+        times = sorted({round(i * 0.1, 1) for i in range(100)})
+        detections = [
+            (t, [face(400)] if any(a <= t < b for a, b in missing) else [face(400), face(1500)])
+            for t in times
+        ]
+        self.assertEqual(L.pick_layout(detections, 1920), "split")
+
+    def test_a_gap_just_past_a_blink_still_counts(self):
+        pattern = [[face(400), face(1500)]] * 40 + [[face(400)]] * 4 + [[face(400), face(1500)]] * 40
+        self.assertAlmostEqual(L.one_face_time(frames(pattern), 1920), 0.4)
+
     def test_two_people_in_under_six_frames_of_ten_stay_speaker(self):
         pattern = [[face(400), face(1500)]] * 40 + [[face(400)]] * 60
         self.assertAlmostEqual(L.two_people_share(frames(pattern), 1920), 0.4)

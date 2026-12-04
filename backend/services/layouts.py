@@ -43,6 +43,8 @@ TWO_SHOT_SHARE = 0.6
 # BLINK is the detector missing a face for a frame or two, and does not count.
 ONE_FACE_LIMIT = 1.0
 BLINK = 0.3
+# Sample times subtract a hair off: 0.8 - 0.5 is just over 0.3.
+TIME_SLACK = 1e-6
 
 # A face more than this many times the other's width is a picture-in-picture
 # or a photo on the wall, not a second person in the conversation.
@@ -312,7 +314,7 @@ def one_face_time(detections: list, width: int) -> float:
         if not paired and since is None:
             since = t
         elif paired and since is not None:
-            if t - since > BLINK:
+            if t - since > BLINK + TIME_SLACK:
                 total += t - since
             since = None
     return total
@@ -322,7 +324,7 @@ def pick_layout(detections: list, width: int) -> str:
     """What auto renders: split when two people hold most of the clip and miss under ONE_FACE_LIMIT."""
     if two_people_share(detections, width) < TWO_SHOT_SHARE:
         return "speaker"
-    return "split" if one_face_time(detections, width) <= ONE_FACE_LIMIT else "speaker"
+    return "split" if one_face_time(detections, width) <= ONE_FACE_LIMIT + TIME_SLACK else "speaker"
 
 
 def presence_score(face: Optional[dict], width: int) -> float:
