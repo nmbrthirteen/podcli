@@ -206,3 +206,29 @@ describe("block heights per style", () => {
     expect(placed[2]).toBeGreaterThan(OUTLINE.defaultBottom);
   });
 });
+
+// Branded on a split: the captions rest on the seam between the two faces.
+const SEAM: PlacementFrame = { ...FRAME, center: 960 };
+
+// The top person's face in the top half, the bottom person's in the bottom.
+const TOP: Face = { top: 0.1, bottom: 0.3, nose: 0.22, lips: 0.25, mouth: 0.28 };
+const BOTTOM: Face = { top: 0.6, bottom: 0.8, nose: 0.72, lips: 0.75, mouth: 0.78 };
+
+describe("a centre line", () => {
+  const middle = (bottom: number, lines: number) =>
+    SEAM.height - bottom - (lines * SEAM.lineHeight + (lines - 1) * SEAM.lineGap) / 2;
+
+  it("rests every group's middle on the seam between stacked faces", () => {
+    const spans = [{ start: 1, lines: 2 }, { start: 3, lines: 1 }, { start: 5, lines: 2 }];
+    const placed = placeCaptionGroups(spans, [...held(TOP, 0, 8), ...held(BOTTOM, 0, 8)], SEAM);
+
+    spans.forEach((span, i) => expect(middle(placed[i], span.lines)).toBeCloseTo(960));
+  });
+
+  it("rests on the seam with no faces at all", () => {
+    const placed = placeCaptionGroups([{ start: 1, lines: 1 }, { start: 2, lines: 2 }], [], SEAM);
+
+    expect(middle(placed[0], 1)).toBeCloseTo(960);
+    expect(middle(placed[1], 2)).toBeCloseTo(960);
+  });
+});

@@ -44,6 +44,12 @@ export interface PlacementFrame {
   gap: number;
   /** Height the block adds once around its lines: a box's padding, a stroke. */
   padding?: number;
+  /**
+   * Where the block's middle rests, in px above the frame's foot, when a
+   * layout wants the words somewhere other than the style's margin: on the
+   * seam of a split, between the two faces.
+   */
+  center?: number;
 }
 
 /** Share of a shot's samples a position has to keep the mouth clear in. */
@@ -60,6 +66,10 @@ const SAMPLE_GAP = 0.75;
 
 const blockHeight = (lines: number, frame: PlacementFrame) =>
   lines * frame.lineHeight + Math.max(0, lines - 1) * frame.lineGap + (frame.padding ?? 0);
+
+/** Where a block of `lines` rests when nothing moves it: its bottom margin in px. */
+const restingBottom = (lines: number, frame: PlacementFrame) =>
+  frame.center == null ? frame.defaultBottom : frame.center - blockHeight(lines, frame) / 2;
 
 /**
  * How many rows these words wrap to in a box `width` px wide.
@@ -124,8 +134,8 @@ const underNose = (faces: FaceBand[], lines: number, frame: PlacementFrame): num
 /**
  * One position for these samples.
  *
- * The lowest band in the safe area, the style's own margin, when it keeps the
- * mouth clear in nine samples of ten. Moving the block up only brings it
+ * The resting band, the style's own margin or a layout's centre line, when
+ * it keeps the mouth clear in nine samples of ten. Moving the block up only brings it
  * closer to the mouth, so no higher band under the chin can do better. A
  * close-up that fills the frame can still fit the words between nose and
  * mouth; that spot is taken only when it clears the mouth as often.
@@ -133,7 +143,7 @@ const underNose = (faces: FaceBand[], lines: number, frame: PlacementFrame): num
  * under the app's own header.
  */
 export function chooseBand(faces: FaceBand[], lines: number, frame: PlacementFrame): number {
-  const low = frame.defaultBottom;
+  const low = restingBottom(lines, frame);
 
   if (share(low, lines, faces, frame) >= STEADY_SHARE) return low;
 
@@ -213,7 +223,7 @@ export function holdsForShot(
  * between two of them is one shot, and a single-camera tracked clip is one
  * shot from end to end. Every group in a shot shares its position, sized for
  * the tallest group in it. A shot no face was seen in keeps the style's
- * margin.
+ * margin, or rests on the layout's centre line when it has one.
  */
 export function placeCaptionGroups(
   spans: CaptionSpan[],
@@ -229,18 +239,23 @@ export function placeCaptionGroups(
     const seen = faces.filter((f) => f.t >= from && f.t < to).sort((a, b) => a.t - b.t);
     const lines = Math.max(1, ...spans.flatMap((s) => (shotOf(s.start) === k ? [s.lines] : [])));
 
-    return seen.length === 0 ? null : holdsForShot(from, seen, lines, frame);
+    return { lines, holds: seen.length === 0 ? null : holdsForShot(from, seen, lines, frame) };
   });
 
   return spans.map((span) => {
-    const holds = shots[shotOf(span.start)];
+    const { lines, holds } = shots[shotOf(span.start)];
 
-    if (!holds) return frame.defaultBottom;
+    if (!holds) return restingBottom(span.lines, frame);
 
     let bottom = holds[0].bottom;
 
     for (const hold of holds) {
       if (hold.from <= span.start) bottom = hold.bottom;
+    }
+
+    // On a centre line a shorter group keeps the same middle as the tallest.
+    if (frame.center != null) {
+      bottom += (blockHeight(lines, frame) - blockHeight(span.lines, frame)) / 2;
     }
 
     return bottom;

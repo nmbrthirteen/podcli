@@ -18,6 +18,8 @@ interface Props {
   faces?: FaceBand[] | null;
   /** Clip seconds where the crop jumps or the layout switches. */
   shotCuts?: number[];
+  /** Where the captions' middle rests, as a share of the frame height from the top. */
+  captionAnchor?: number | null;
   captionPosition?: CaptionPosition;
 }
 
@@ -87,7 +89,7 @@ const Line: React.FC<{
 );
 
 export const SubtleCaptions: React.FC<Props> = ({
-  words, style, singleLine = false, motion, faces, shotCuts, captionPosition = "auto",
+  words, style, singleLine = false, motion, faces, shotCuts, captionAnchor, captionPosition = "auto",
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
@@ -122,6 +124,7 @@ export const SubtleCaptions: React.FC<Props> = ({
       faces,
       shotCuts,
       captionPosition,
+      anchor: captionAnchor,
       defaultBottom: style.marginBottom * s,
       ceiling: safeFor(width, height).top * s,
     },

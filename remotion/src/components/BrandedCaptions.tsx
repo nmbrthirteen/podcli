@@ -20,6 +20,8 @@ interface Props {
   faces?: FaceBand[] | null;
   /** Clip seconds where the crop jumps or the layout switches. */
   shotCuts?: number[];
+  /** Where the captions' middle rests, as a share of the frame height from the top. */
+  captionAnchor?: number | null;
   captionPosition?: CaptionPosition;
   /**
    * Whether a logo is on the frame, and where. The mark itself is drawn by
@@ -146,6 +148,7 @@ export const BrandedCaptions: React.FC<Props> = ({
   faceY,
   faces,
   shotCuts,
+  captionAnchor,
   captionPosition = "auto",
   hasLogo = false,
   logoPosition = "top-left",
@@ -206,6 +209,7 @@ export const BrandedCaptions: React.FC<Props> = ({
       faces,
       shotCuts,
       captionPosition,
+      anchor: captionAnchor,
       defaultBottom: bottomLogo ? Math.max(baseMargin, logoFloor) : baseMargin,
       ceiling: Math.max(safeFor(width, height).top * s, topLogo ? logoFloor : 0),
     },

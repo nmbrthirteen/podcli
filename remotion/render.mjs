@@ -111,11 +111,16 @@ async function main() {
   }
 
   const wordsData = JSON.parse(fs.readFileSync(opts.words, "utf-8"));
-  // Support both old format (array) and new format ({words, faceY, faces, shotCuts})
+  // Support both old format (array) and new format ({words, faceY, faces, shotCuts, captionAnchor})
   const words = Array.isArray(wordsData) ? wordsData : wordsData.words || [];
   const faceY = Array.isArray(wordsData) ? null : wordsData.faceY ?? null;
   const faces = Array.isArray(wordsData) || !Array.isArray(wordsData.faces) ? null : wordsData.faces;
   const shotCuts = Array.isArray(wordsData) || !Array.isArray(wordsData.shotCuts) ? [] : wordsData.shotCuts;
+
+  const captionAnchor = !Array.isArray(wordsData) && Number.isFinite(wordsData.captionAnchor)
+    ? wordsData.captionAnchor
+    : null;
+
   const styleName = opts.style || "branded";
   const fps = parseInt(opts.fps || "30", 10);
 
@@ -313,6 +318,7 @@ async function main() {
     faceY,
     faces,
     shotCuts,
+    captionAnchor,
     nameCard,
     motion,
     durationInFrames,
