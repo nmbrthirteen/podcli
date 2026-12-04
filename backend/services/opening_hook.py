@@ -82,16 +82,23 @@ def validate_hook(
 def snap_hook_to_words(hook: dict, words: Optional[list[dict]]) -> dict:
     """Move a hook edge that cuts through a word to the word's edge, so the
     word plays whole when most of it is inside the hook and not at all
-    otherwise."""
+    otherwise. A hook that would lose every word it touches keeps them all."""
     start, end = hook["start"], hook["end"]
+    wide_start, wide_end = start, end
     for w in words or []:
         if is_non_speech(w):
             continue
         middle = (w["start"] + w["end"]) / 2
+        if w["start"] < hook["start"] < w["end"]:
+            wide_start = w["start"]
+        if w["start"] < hook["end"] < w["end"]:
+            wide_end = w["end"]
         if w["start"] < start < w["end"]:
             start = w["start"] if start <= middle else w["end"]
         if w["start"] < end < w["end"]:
             end = w["end"] if end >= middle else w["start"]
+    if end <= start:
+        start, end = wide_start, wide_end
     return {**hook, "start": round(start, 3), "end": round(end, 3)}
 
 

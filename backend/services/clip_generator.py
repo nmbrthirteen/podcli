@@ -124,7 +124,8 @@ def _padded_end(ordered: list[dict], idx: int) -> float:
     end = word["end"] + _END_PAD
     if idx + 1 < len(ordered):
         end = min(end, ordered[idx + 1]["start"] - _EDGE_GAP)
-    return round(max(end, (word["start"] + word["end"]) / 2), 3)
+    # The word stays whole even when the next one leaves no room for a gap.
+    return round(max(end, word["end"]), 3)
 
 
 def _snap_to_sentence_start(
@@ -587,12 +588,24 @@ def _snap_to_sentence_end(
     Forward-only. A sentence-ending mark or a pause longer than 0.6s counts as
     a boundary. Stops at speaker changes to avoid bleeding into a reply. The
     tail pad never reaches into the next word. With max_end, a clip that ends
-    on a finished sentence also takes a short closing phrase that follows.
+    on a finished sentence also takes a short closing phrase that follows, and
+    no snapped end passes max_end.
     """
     ordered = _speech_words(transcript_words)
     clip_idx = [i for i, w in enumerate(ordered) if _midpoint(w) < end_second and w["end"] > start_second]
     if not clip_idx:
         return end_second
+
+    # A requested end already past max_end is left where it is, never cut back.
+    limit = None if max_end is None else max(max_end, end_second)
+
+    def fitted(end: float, word: dict) -> float:
+        """end held to the limit, or end_second when the word itself passes it."""
+        if limit is None:
+            return end
+        if word["end"] > limit:
+            return end_second
+        return round(min(end, limit), 3)
 
     last_idx = clip_idx[-1]
     last_clip_word = ordered[last_idx]
@@ -605,18 +618,18 @@ def _snap_to_sentence_end(
         if last_idx + 1 < len(ordered):
             # An end that already reaches into the next word is pulled back.
             end = min(end, max(ordered[last_idx + 1]["start"] - _EDGE_GAP, _padded_end(ordered, last_idx)))
-        return round(end, 3)
+        return fitted(round(end, 3), last_clip_word)
 
     for idx in range(last_idx + 1, len(ordered)):
         w = ordered[idx]
         if w["end"] > end_second + max_extension:
             break
         if w["start"] - ordered[idx - 1]["end"] > _SENTENCE_PAUSE:
-            return max(end_second, _padded_end(ordered, idx - 1))
+            return fitted(max(end_second, _padded_end(ordered, idx - 1)), ordered[idx - 1])
         if _speaker_changed(last_clip_word, w):
             break
         if _ends_sentence(w):
-            return _padded_end(ordered, idx)
+            return fitted(_padded_end(ordered, idx), w)
 
     return end_second
 
@@ -1428,15 +1441,19 @@ def generate_clip(
             else:
                 cut_segment(video_path, segment_path, start_second, end_second)
 
+        # A tag that arrived as "[", "Laughter", "]" is only recognisable
+        # whole, so it comes out before a range filter can cut it in half.
+        spoken_words = split_non_speech(transcript_words)[0] if transcript_words else transcript_words
+
         # Remap transcript words for multi-segment clips, range by range in
         # playback order, so a repeated hook's words appear twice.
         # Needed before crop (speaker detection) and captions.
         remapped_words: list[dict] = []
-        if play_ranges and transcript_words:
+        if play_ranges and spoken_words:
             cumulative_t = 0.0
             for i, seg in enumerate(play_ranges):
                 seg_words = [
-                    w for w in transcript_words
+                    w for w in spoken_words
                     if w["end"] > seg["start"] and w["start"] < seg["end"]
                 ]
                 # Each part is encoded separately before the concat, and an
@@ -1470,9 +1487,9 @@ def generate_clip(
         else:
             # Filter words to just this clip's time range
             crop_words = [
-                w for w in transcript_words
+                w for w in spoken_words
                 if w["end"] > start_second and w["start"] < end_second
-            ] if transcript_words else transcript_words
+            ] if spoken_words else spoken_words
             crop_clip_start = start_second
             caption_time_offset = start_second
 
@@ -1553,7 +1570,7 @@ def generate_clip(
                 clip_words = remapped_words
             else:
                 clip_words = [
-                    w for w in (transcript_words or [])
+                    w for w in (spoken_words or [])
                     if w["end"] > start_second and w["start"] < end_second
                 ]
 

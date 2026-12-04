@@ -680,8 +680,8 @@ class SnapToSentenceEndTests(unittest.TestCase):
         words = _run_on(12)
         words[10] = _word("w10.", 5.0, 5.5, "A")
         end = cg._snap_to_sentence_end(words, 0.0, 0.5)
-        # The tail pad stops 20 ms before w11, which starts at 5.5.
-        self.assertAlmostEqual(end, 5.48, places=3)
+        # w11 starts where w10 ends, so no tail pad fits and w10 stays whole.
+        self.assertAlmostEqual(end, 5.5, places=3)
 
     def test_extension_stops_beyond_five_seconds(self):
         words = _run_on(14)
@@ -781,13 +781,17 @@ class CleanClipEdgeTests(unittest.TestCase):
         ]
         self.assertAlmostEqual(cg._snap_to_sentence_start(words, 10.1, 20.0), 10.32, places=3)
 
-    def test_end_inside_the_next_word_is_pulled_back(self):
+    def test_end_inside_the_next_word_is_pulled_back_to_the_last_word(self):
         words = [
             _word("extraordinary.", 156.59, 157.59),
             _word("And", 157.55, 157.76),
             _word("the", 157.76, 157.92),
         ]
-        self.assertAlmostEqual(cg._snap_to_sentence_end(words, 150.0, 157.6), 157.53, places=3)
+        self.assertAlmostEqual(cg._snap_to_sentence_end(words, 150.0, 157.6), 157.59, places=3)
+
+    def test_end_never_cuts_into_the_last_word(self):
+        words = [_word("done.", 5.0, 5.5), _word("Next", 5.5, 5.9)]
+        self.assertAlmostEqual(cg._snap_to_sentence_end(words, 0.0, 5.4), 5.5, places=3)
 
     def test_end_ignores_a_trailing_tag(self):
         words = [
@@ -823,18 +827,18 @@ class TailPhraseTests(unittest.TestCase):
 
     def test_without_room_the_end_stays_on_the_finished_sentence(self):
         end = cg._snap_to_sentence_end(self._dinner_party(), 100.0, 120.4, max_end=122.0)
-        self.assertAlmostEqual(end, 120.42, places=3)
+        self.assertAlmostEqual(end, 120.44, places=3)
 
     def test_without_max_end_there_is_no_tail(self):
         end = cg._snap_to_sentence_end(self._dinner_party(), 100.0, 120.4)
-        self.assertAlmostEqual(end, 120.42, places=3)
+        self.assertAlmostEqual(end, 120.44, places=3)
 
     def test_a_long_answer_to_the_question_is_left_out(self):
         words = self._dinner_party()[:6] + [
             _word(f"w{i}", 121.56 + i * 0.3, 121.86 + i * 0.3) for i in range(20)
         ] + [_word("done.", 127.56, 128.0)]
         end = cg._snap_to_sentence_end(words, 100.0, 120.4, max_end=200.0)
-        self.assertAlmostEqual(end, 120.42, places=3)
+        self.assertAlmostEqual(end, 120.44, places=3)
 
     def test_a_long_next_sentence_is_left_out(self):
         words = [
@@ -842,7 +846,7 @@ class TailPhraseTests(unittest.TestCase):
             _word("And", 157.62, 157.72),
         ] + [_word(f"w{i}", 157.72 + i * 0.3, 158.02 + i * 0.3) for i in range(12)]
         end = cg._snap_to_sentence_end(words, 150.0, 157.6, max_end=200.0)
-        self.assertAlmostEqual(end, 157.6, places=3)
+        self.assertAlmostEqual(end, 157.62, places=3)
 
     def test_short_closing_statement_is_taken(self):
         words = [
@@ -862,6 +866,28 @@ class TailPhraseTests(unittest.TestCase):
         ]
         end = cg._snap_to_sentence_end(words, 0.0, 10.4, max_end=30.0)
         self.assertAlmostEqual(end, 10.65, places=3)
+
+
+class SentenceEndLimitTests(unittest.TestCase):
+    def _run_up_to(self, count, last_word):
+        words = [_word(f"w{i}", 55.0 + i * 0.5, 55.5 + i * 0.5, "A") for i in range(count)]
+        return words + [last_word]
+
+    def test_a_completion_past_max_end_keeps_the_requested_end(self):
+        words = self._run_up_to(11, _word("end.", 60.5, 61.0, "A"))
+        self.assertEqual(cg._snap_to_sentence_end(words, 30.0, 59.0, max_end=60.0), 59.0)
+
+    def test_the_tail_pad_of_a_completion_stops_at_max_end(self):
+        words = self._run_up_to(9, _word("end.", 59.5, 59.95, "A"))
+        self.assertAlmostEqual(cg._snap_to_sentence_end(words, 30.0, 59.0, max_end=60.0), 60.0, places=3)
+
+    def test_a_pause_boundary_past_max_end_keeps_the_requested_end(self):
+        words = [_word("so", 58.5, 59.0, "A"), _word("then", 59.0, 60.4, "A"), _word("Next", 61.2, 61.5, "A")]
+        self.assertEqual(cg._snap_to_sentence_end(words, 30.0, 59.0, max_end=60.0), 59.0)
+
+    def test_the_pad_after_a_finished_sentence_stops_at_max_end(self):
+        words = [_word("works.", 59.5, 59.95, "A"), _word("Next", 62.0, 62.3, "B")]
+        self.assertAlmostEqual(cg._snap_to_sentence_end(words, 30.0, 59.9, max_end=60.0), 60.0, places=3)
 
 
 class SentenceSnapRangeTests(unittest.TestCase):
@@ -1083,6 +1109,36 @@ class SidecarsAndCleanVariantTests(unittest.TestCase):
             srt_text = f.read()
         self.assertIn("hello world.", srt_text)
         for tag in ("[", "]", "Laughter", "applause"):
+            self.assertNotIn(tag, srt_text)
+
+    def test_a_tag_split_across_the_clip_start_never_reaches_the_subtitles(self):
+        from services import clip_generator as cg
+
+        words = [
+            {"word": "[", "start": 0.6, "end": 0.7, "speaker": None},
+            {"word": "Laughter", "start": 0.7, "end": 1.2, "speaker": None},
+            {"word": "]", "start": 1.2, "end": 1.3, "speaker": None},
+            {"word": "hello", "start": 1.3, "end": 1.7, "speaker": None},
+            {"word": "world.", "start": 1.7, "end": 2.1, "speaker": None},
+        ]
+        result = cg.generate_clip(
+            video_path=self.src,
+            start_second=0.8,
+            end_second=2.5,
+            caption_style="subtle",
+            crop_strategy="center",
+            transcript_words=words,
+            title="split_tag_test",
+            output_dir=os.path.join(self.tmpdir, "out_split_tag"),
+            captions=False,
+            write_subtitles=True,
+            clean_fillers=False,
+            trim_opening=False,
+        )
+        with open(result["srt_path"], encoding="utf-8") as f:
+            srt_text = f.read()
+        self.assertIn("hello world.", srt_text)
+        for tag in ("]", "Laughter"):
             self.assertNotIn(tag, srt_text)
 
     def test_duration_is_content_length_not_the_file_with_intro_included(self):

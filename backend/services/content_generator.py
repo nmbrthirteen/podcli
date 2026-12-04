@@ -59,10 +59,13 @@ def _sample_lines(lines: list[str], max_lines: int = 30) -> list[str]:
 
 # Template slots a model copies from the prompt or the knowledge base, such as
 # "[Guest name]", "{{host}}" or "{topic}". A markdown link "[text](url)" is
-# real text.
+# real text, and so are a citation "[1]" and a year "[2024]": a slot has a word
+# in it.
 _PLACEHOLDER = re.compile(
-    r"\[[^\[\]\n]{1,80}\](?!\()|\{\{[^{}\n]{1,80}\}\}|\{[A-Za-z_][\w ]{0,40}\}"
+    r"\[(?=[^\[\]\n]*[A-Za-z])[^\[\]\n]{1,80}\](?!\()"
+    r"|\{\{[^{}\n]{1,80}\}\}|\{[A-Za-z_][\w ]{0,40}\}"
 )
+_TOP_PICK_NUMBER = re.compile(r"TOP PICK:?\s*#?(\d+)", re.IGNORECASE)
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
 _HEADERS = (
     ("TITLES", "titles"),
@@ -106,7 +109,14 @@ def strip_placeholders(raw_text: str) -> str:
             kept = [t for t in _SENTENCE_SPLIT.split(stripped) if not find_placeholders(t)]
         if kept:
             out.append((", " if section == "tags" else " ").join(kept))
-    return "\n".join(out)
+    # A TOP PICK that names a title cleanup removed recommends nothing.
+    numbers = {t.split(".", 1)[0] for t in _parse_content("\n".join(out))["titles"]}
+
+    def names_a_kept_title(line: str) -> bool:
+        pick = _TOP_PICK_NUMBER.match(line.strip())
+        return pick is None or pick.group(1) in numbers
+
+    return "\n".join(line for line in out if _header(line.strip()) != "top_pick" or names_a_kept_title(line))
 
 
 def _parse_content(raw_text: str) -> dict:
@@ -450,6 +460,7 @@ HASHTAGS:
         raw_text, engine_used = attempt.text, attempt.provider
 
     leaks = find_placeholders(raw_text)
+    raw_text = strip_placeholders(raw_text)
     if leaks:
         if progress_callback:
             progress_callback(80, "Rewriting lines that kept template placeholders...")
@@ -458,16 +469,21 @@ HASHTAGS:
             f"Your last answer kept template placeholders: {', '.join(sorted(set(leaks)))}. "
             "Write real text from the transcript instead, or leave that sentence out.\n\n"
         )
+
+        def usable_once_cleaned(text: str) -> bool:
+            return usable(strip_placeholders(text))
+
         retry = ai_provider.generate(
             fix + prompt,
             timeout=120,
             project_dir=project_dir,
             adapt=_shorten_for_codex,
-            accept=usable,
+            accept=usable_once_cleaned,
         )
-        if retry.ok:
-            raw_text, engine_used = retry.text, retry.provider
-    raw_text = strip_placeholders(raw_text)
+        if retry.ok and usable_once_cleaned(retry.text):
+            raw_text, engine_used = strip_placeholders(retry.text), retry.provider
+    if not usable(raw_text):
+        return None
 
     if progress_callback:
         progress_callback(90, "Parsing content...")
