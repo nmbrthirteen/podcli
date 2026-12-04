@@ -114,7 +114,7 @@ def _fit_scale(source, width: int, height: int) -> float | None:
     return min(width / source.width, height / source.height) * 100
 
 
-def _basic_motion(item: ET.Element, scale: float) -> None:
+def _basic_motion(item: ET.Element, scale: float, center: tuple[float, float] | None = None) -> None:
     effect = ET.SubElement(ET.SubElement(item, "filter"), "effect")
     _text(effect, "name", "Basic Motion")
     _text(effect, "effectid", "basic")
@@ -127,6 +127,15 @@ def _basic_motion(item: ET.Element, scale: float) -> None:
     _text(param, "valuemin", 0)
     _text(param, "valuemax", 1000)
     _text(param, "value", f"{scale:.2f}")
+    if center is not None:
+        # FCP7 XML centre: offset from the middle of the sequence frame as a
+        # fraction of its width and height, so the frame edges sit at +-0.5.
+        param = ET.SubElement(effect, "parameter", {"authoringApp": "PremierePro"})
+        _text(param, "parameterid", "center")
+        _text(param, "name", "Center")
+        value = ET.SubElement(param, "value")
+        _text(value, "horiz", f"{center[0]:.6f}")
+        _text(value, "vert", f"{center[1]:.6f}")
 
 
 def _label(session, source, channel: int, person: str) -> str:

@@ -44,20 +44,8 @@ def parse_vtt_timestamp(ts: str) -> float:
     return 0.0
 
 
-def parse_srt(
-    text: str,
-    total_duration: Optional[float] = None,
-    time_adjust: float = 0.0,
-    language: Optional[str] = None,
-) -> Dict[str, Any]:
-    """
-    Parse an SRT subtitle file into structured data with word-level timestamps.
-
-    SRT format:
-        1
-        00:00:01,000 --> 00:00:04,000
-        Hello this is text
-    """
+def srt_blocks(text: str) -> List[Dict[str, Any]]:
+    """The cues of an SRT file as {"start", "end", "text"}, times in seconds."""
     blocks = []
     current_start = 0.0
     current_end = 0.0
@@ -107,7 +95,24 @@ def parse_srt(
                 "end": current_end,
                 "text": text_content,
             })
+    return blocks
 
+
+def parse_srt(
+    text: str,
+    total_duration: Optional[float] = None,
+    time_adjust: float = 0.0,
+    language: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Parse an SRT subtitle file into structured data with word-level timestamps.
+
+    SRT format:
+        1
+        00:00:01,000 --> 00:00:04,000
+        Hello this is text
+    """
+    blocks = srt_blocks(text)
     if not blocks:
         return {"error": "No subtitle blocks found in SRT"}
 
