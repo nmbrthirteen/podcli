@@ -6,6 +6,8 @@ import sys
 import xml.etree.ElementTree as ET
 from fractions import Fraction
 from pathlib import Path
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 import pytest
 
@@ -301,7 +303,7 @@ def test_export_folder_writes_every_target(run_folder):
     fcp = ET.parse(result["timelines"]["fcp"]).getroot()
     clips = fcp.findall(".//project/sequence/spine/asset-clip")
     assert [(c.get("start"), c.get("duration")) for c in clips] == [("1s", "2s"), ("5s", "3/2s")]
-    assert Path(fcp.find(".//media-rep").get("src")[len("file://"):].replace("%20", " ")) == episode.resolve()
+    assert Path(url2pathname(urlparse(fcp.find(".//media-rep").get("src")).path)) == episode.resolve()
     assert [c.get("offset") for c in fcp.iter("caption")] == ["1s", "11/2s"]
     premiere = ET.parse(result["timelines"]["premiere"]).getroot()
     assert [i.find("in").text for i in premiere.findall(".//video/track/clipitem")] == ["30", "150"]
