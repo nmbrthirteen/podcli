@@ -35,11 +35,13 @@ from services.audio_normalize import normalize_audio
 from services.video_cut import cut_segment, cut_multi_segment
 from services.motion_filters import (
     build_cam_expr as _build_cam_expr,
+    build_offset_expr as _build_offset_expr,
     build_motion_blur_filter as _build_motion_blur_filter,
     build_motion_zoom_filter as _build_motion_zoom_filter,
     expand_motion_windows as _expand_motion_windows,
     motion_windows_from_keyframes as _motion_windows_from_keyframes,
     simplify_keyframes as _simplify_keyframes,
+    with_offset as _with_offset,
 )
 from services.face_track_helpers import (
     choose_camera_speaker as _choose_camera_speaker,
@@ -48,6 +50,9 @@ from services.face_track_helpers import (
     crop_center_keeping_faces_visible as _crop_center_keeping_faces_visible,
     follow_within_runs as _follow_within_runs,
     followed_face_cx_at as _followed_face_cx_at,
+    limit_look_room as _limit_look_room,
+    look_room_keyframes as _look_room_keyframes,
+    look_room_offset as _look_room_offset,
     safe_default_center as _safe_default_center,
     update_tripod_camera as _update_tripod_camera,
     upgrade_speaker_mappings as _upgrade_speaker_mappings,
@@ -1290,6 +1295,60 @@ def _detect_batch(batch: list, detectors: list, width: int, height: int, executo
     return [merged[i] for i in range(len(batch))]
 
 
+def _keyframe_x_at(keyframes: list, t: float) -> float:
+    """Crop x of a keyframed camera path at time t, linear between keys."""
+    if t <= keyframes[0][0]:
+        return float(keyframes[0][1])
+    for (t0, x0), (t1, x1) in zip(keyframes, keyframes[1:]):
+        if t <= t1:
+            if t1 - t0 < 1e-6:
+                return float(x1)
+            return x0 + (x1 - x0) * (t - t0) / (t1 - t0)
+    return float(keyframes[-1][1])
+
+
+def _look_room_x(
+    base_x_expr: str,
+    camera_keys: list,
+    detections: list,
+    crop_w: int,
+    width: int,
+    start: float = 0.0,
+    end: Optional[float] = None,
+) -> str:
+    """The crop x with look room added for whichever face the camera holds.
+
+    The camera path decides who is in frame and stays as it was; look room
+    is layered on top of it. Feeding it into the tracker as a target instead
+    does nothing: the tripod's calm zone is wider than the shift.
+
+    camera_keys: [(t, crop_x)] the base path follows, in clip time.
+    start/end bound the detections used, and start is also where a part
+    rendered from a seek begins, so its own clock starts at 0 there.
+    """
+    if not camera_keys:
+        return base_x_expr
+    samples = []
+    for t, faces in detections:
+        if t < start or (end is not None and t > end):
+            continue
+        center = _keyframe_x_at(camera_keys, t) + crop_w / 2.0
+        face = min(faces, key=lambda f: abs(f["cx"] - center)) if faces else None
+        if face is None or abs(face["cx"] - center) > crop_w / 2.0:
+            samples.append((t, None))
+            continue
+        offset = _look_room_offset(face.get("yaw"), crop_w)
+        samples.append((t, _limit_look_room(offset, face["cx"], center, crop_w)))
+    keys = _look_room_keyframes(samples, crop_w)
+    if keys:
+        log_event("crop", "look-room",
+                  changes=sum(1 for (_, a), (_, b) in zip(keys, keys[1:]) if a != b),
+                  widest=max(abs(off) for _, off in keys))
+    return _with_offset(
+        base_x_expr, _build_offset_expr(keys, time_shift=start), max(0, width - crop_w),
+    )
+
+
 def _dump_crop_path(
     *,
     input_path: str,
@@ -1691,7 +1750,8 @@ def _track_and_crop_inner(
             if len(runs) <= 1:
                 # Single layout: static crop, no transitions needed
                 crop_x = _crop_for(runs[0][2]) if runs else max(0, (width - crop_w) // 2)
-                vf = f"crop={crop_w}:{crop_h}:{crop_x}:{crop_y},{_scale(target_w, target_h, input_path)}"
+                x_expr = _look_room_x(str(crop_x), [(0.0, crop_x)], detections, crop_w, width)
+                vf = f"crop={crop_w}:{crop_h}:{x_expr}:{crop_y},{_scale(target_w, target_h, input_path)}"
                 return _run_ffmpeg_with_fallback(
                     intermediate=True,
                     cmd_parts_before_enc=["ffmpeg", "-y", "-i", input_path, "-vf", vf],
@@ -1729,6 +1789,7 @@ def _track_and_crop_inner(
                 keys = _simplify_keyframes([(t, _crop_for(cx)) for t, cx in followed], tolerance=8)
                 x_expr = (_build_cam_expr(keys, duration, False)
                           or _run_step_crop_x_expr(snapped, _crop_for))
+                x_expr = _look_room_x(x_expr, keys, detections, crop_w, width)
                 vf = (f"crop={crop_w}:{crop_h}:x='{x_expr}':y={crop_y},"
                       f"{_scale(target_w, target_h, input_path)}")
                 log_event("crop", "chose=mixed-step-cuts", runs=len(runs),
@@ -1803,7 +1864,11 @@ def _track_and_crop_inner(
                         continue
 
                     part_path = os.path.join(work_dir, f"_mixed_part_{ri}.mp4")
-                    seg_vf = f"crop={crop_w}:{crop_h}:{r_crop_x}:{crop_y},{_scale(target_w, target_h, input_path)}"
+                    part_x = _look_room_x(
+                        str(r_crop_x), [(0.0, r_crop_x)], detections, crop_w, width,
+                        start=seg_start, end=seg_end,
+                    )
+                    seg_vf = f"crop={crop_w}:{crop_h}:{part_x}:{crop_y},{_scale(target_w, target_h, input_path)}"
                     cmd = [
                         "ffmpeg", "-y",
                         "-ss", str(seg_start), "-t", str(seg_end - seg_start),
@@ -2139,9 +2204,11 @@ def _track_and_crop_inner(
     # ── Build FFmpeg filter ──────────────────────────────────────
     if not keyframes_x:
         crop_x = max(0, (width - crop_w) // 2)
-        vf = f"crop={crop_w}:{crop_h}:{crop_x}:{crop_y},{_scale(target_w, target_h, input_path)}"
+        x_expr = _look_room_x(str(crop_x), [(0.0, crop_x)], detections, crop_w, width)
+        vf = f"crop={crop_w}:{crop_h}:{x_expr}:{crop_y},{_scale(target_w, target_h, input_path)}"
     elif len(keyframes_x) == 1:
-        vf = f"crop={crop_w}:{crop_h}:{keyframes_x[0][1]}:{crop_y},{_scale(target_w, target_h, input_path)}"
+        x_expr = _look_room_x(str(keyframes_x[0][1]), keyframes_x, detections, crop_w, width)
+        vf = f"crop={crop_w}:{crop_h}:{x_expr}:{crop_y},{_scale(target_w, target_h, input_path)}"
     else:
         # Simplify keyframes to reduce expression complexity
         keyframes_x = _simplify_keyframes(keyframes_x)
@@ -2168,9 +2235,10 @@ def _track_and_crop_inner(
         if x_expr is None:
             xs = [x for _, x in keyframes_x]
             med_x = sorted(xs)[len(xs) // 2]
-            vf = f"crop={crop_w}:{crop_h}:{med_x}:{crop_y}{blur_filter},{_scale(target_w, target_h, input_path)}{zoom_filter}"
+            x_expr = _look_room_x(str(med_x), [(0.0, med_x)], detections, crop_w, width)
         else:
-            vf = f"crop={crop_w}:{crop_h}:{x_expr}:{crop_y}{blur_filter},{_scale(target_w, target_h, input_path)}{zoom_filter}"
+            x_expr = _look_room_x(x_expr, keyframes_x, detections, crop_w, width)
+        vf = f"crop={crop_w}:{crop_h}:{x_expr}:{crop_y}{blur_filter},{_scale(target_w, target_h, input_path)}{zoom_filter}"
 
     return _run_ffmpeg_with_fallback(
         intermediate=True,

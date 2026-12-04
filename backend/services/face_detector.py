@@ -60,12 +60,25 @@ def create_detector(frame_width: int, frame_height: int):
     return (detector, det_w, det_h, frame_width / det_w, frame_height / det_h)
 
 
+def face_yaw(right_eye_x: float, left_eye_x: float, nose_x: float, face_w: float) -> float:
+    """Which way the face points, from YuNet's landmarks: -1 image-left, +1 image-right.
+
+    The nose tip swings ahead of the eyes as the head turns, so its offset
+    from the midpoint between the eyes, over half the box width, reads about
+    0 frontal and 0.5 in profile.
+    """
+    if face_w <= 0:
+        return 0.0
+    yaw = (nose_x - (right_eye_x + left_eye_x) / 2.0) / (face_w / 2.0)
+    return max(-1.0, min(1.0, yaw))
+
+
 def detect_faces(detector_tuple, frame, frame_width: int, frame_height: int) -> list[dict]:
     """
     Detect faces in a single frame using YuNet.
 
     detector_tuple: the return value of create_detector()
-    Returns list of dicts: [{cx, cy, fw, fh, confidence}, ...]
+    Returns list of dicts: [{cx, cy, fw, fh, confidence, yaw}, ...]
     Coordinates are in original frame space.
     """
     import cv2
@@ -86,6 +99,8 @@ def detect_faces(detector_tuple, frame, frame_width: int, frame_height: int) -> 
         w = int(face[2] * scale_x)
         h = int(face[3] * scale_y)
         conf = float(face[-1])
+        # Row layout: box (4), right eye, left eye, nose, mouth corners (2 each), score.
+        yaw = face_yaw(float(face[4]), float(face[6]), float(face[8]), float(face[2]))
 
         if w < frame_width * MIN_FACE_RATIO:
             continue
@@ -99,6 +114,7 @@ def detect_faces(detector_tuple, frame, frame_width: int, frame_height: int) -> 
             "fw": w,
             "fh": h,
             "confidence": round(conf, 3),
+            "yaw": round(yaw, 3),
         })
 
     return results

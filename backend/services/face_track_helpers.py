@@ -387,3 +387,109 @@ def followed_face_cx_at(
             best_cx, best_dt = float(face["cx"]), dt
 
     return best_cx if best_cx is not None else fallback_cx
+
+
+# Look room: a face turned to one side wants the space it looks into, the way
+# an operator frames a profile. Centring the face box instead puts the back
+# of the head mid-frame and the face against the edge it points at.
+LOOK_ROOM_MAX_RATIO = 0.2      # largest shift, as a share of the crop width
+LOOK_ROOM_DEAD_YAW = 0.15      # near-frontal faces get none
+LOOK_ROOM_FULL_YAW = 0.45      # a profile gets all of it
+# The face centre never leaves the middle 60% of the crop, whatever the
+# camera path underneath was doing.
+LOOK_ROOM_FACE_LIMIT = 0.3
+
+
+def look_room_offset(yaw: float | None, crop_w: int) -> float:
+    """Shift of the crop centre towards where the face points, in pixels.
+
+    Negative yaw is a face pointing image-left, which moves the crop left so
+    the open side of the frame is in front of the face.
+    """
+    if yaw is None:
+        return 0.0
+    span = LOOK_ROOM_FULL_YAW - LOOK_ROOM_DEAD_YAW
+    strength = min(1.0, max(0.0, (abs(yaw) - LOOK_ROOM_DEAD_YAW) / span))
+    shift = strength * LOOK_ROOM_MAX_RATIO * crop_w
+    return -shift if yaw < 0 else shift
+
+
+def limit_look_room(offset: float, face_cx: float, camera_center: float, crop_w: int) -> float:
+    """Cap an offset so the face it was computed for stays well inside the crop."""
+    reach = LOOK_ROOM_FACE_LIMIT * crop_w
+    rel = face_cx - camera_center
+    return min(max(offset, rel - reach), rel + reach)
+
+
+def look_room_keyframes(
+    samples: list,
+    crop_w: int,
+    window: float = 1.0,
+    ramp: float = 0.6,
+    hysteresis_ratio: float = 0.06,
+    max_changes: int = 30,
+) -> list:
+    """Turn per-frame offsets into a calm path: [(t, offset_px), ...].
+
+    samples: [(t, offset_px or None)], None where no face was seen.
+
+    Landmarks wobble frame to frame, and a crop that chased them would
+    shimmer. So the offsets are median-filtered over `window` seconds to drop
+    single-frame misreads, then averaged over the same window, because a
+    median of noisy values still flips between neighbours. The result is
+    held: the path only moves when the filtered value has drifted more than
+    the hysteresis from where it sits, and each move is a `ramp` second
+    glide. Returns [] when there is nothing to shift.
+    """
+    seen = [(t, off) for t, off in samples if off is not None]
+    if not seen:
+        return []
+
+    from statistics import fmean, median
+
+    def _windowed(points: list, reduce) -> list:
+        half = window / 2.0
+        out = []
+        lo = hi = 0
+        for t, _ in points:
+            while points[lo][0] < t - half:
+                lo += 1
+            while hi + 1 < len(points) and points[hi + 1][0] <= t + half:
+                hi += 1
+            out.append((t, float(reduce(v for _, v in points[lo:hi + 1]))))
+        return out
+
+    smoothed = _windowed(_windowed(seen, median), fmean)
+
+    hysteresis = hysteresis_ratio * crop_w
+    while True:
+        level = round(smoothed[0][1])
+        keys = [(0.0, level)]
+        busy_until = 0.0
+        changes = 0
+        for i, (t, value) in enumerate(smoothed[1:], start=1):
+            if t < busy_until or abs(value - level) < hysteresis:
+                continue
+            # The averaging spreads a turn over a whole window, so the value
+            # that crossed the hysteresis is still on its way. The render is
+            # offline: move straight to where it settles a window later.
+            ahead = i
+            while ahead + 1 < len(smoothed) and smoothed[ahead + 1][0] <= t + window:
+                ahead += 1
+            settled = round(smoothed[ahead][1])
+            if abs(settled - level) < hysteresis:
+                continue
+            start = round(max(t - ramp / 2.0, keys[-1][0]), 3)
+            if start > keys[-1][0]:
+                keys.append((start, level))
+            level = settled
+            keys.append((round(start + ramp, 3), level))
+            busy_until = start + ramp
+            changes += 1
+        if changes <= max_changes:
+            break
+        hysteresis *= 1.5
+
+    if all(off == 0 for _, off in keys):
+        return []
+    return keys

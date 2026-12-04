@@ -181,6 +181,50 @@ class SimplifyKeyframesTests(unittest.TestCase):
         )
 
 
+def _eval_expr(expr: str, t: float) -> float:
+    """Evaluate the subset of ffmpeg's expression language these builders emit."""
+    py = expr.replace("\\,", ",").replace("if(", "_if(")
+    return eval(py, {
+        "_if": lambda c, a, b: a if c else b,
+        "lt": lambda a, b: a < b,
+        "between": lambda x, a, b: a <= x <= b,
+        "clip": lambda v, lo, hi: min(max(v, lo), hi),
+        "t": t,
+    })
+
+
+class BuildOffsetExprTests(unittest.TestCase):
+    def test_no_keys_no_expression(self):
+        self.assertIsNone(mf.build_offset_expr([]))
+
+    def test_a_flat_path_is_a_constant(self):
+        self.assertEqual(mf.build_offset_expr([(0.0, -81)]), "-81")
+
+    def test_holds_then_eases_then_holds(self):
+        expr = mf.build_offset_expr([(0.0, 0), (2.0, 0), (2.6, -80)])
+        self.assertEqual(_eval_expr(expr, 0.0), 0)
+        self.assertEqual(_eval_expr(expr, 1.99), 0)
+        self.assertAlmostEqual(_eval_expr(expr, 2.3), -40, places=6)
+        self.assertEqual(_eval_expr(expr, 2.6), -80)
+        self.assertEqual(_eval_expr(expr, 30.0), -80)
+        # Eased: slower near the ends than in the middle.
+        self.assertGreater(_eval_expr(expr, 2.06), -8)
+
+    def test_time_shift_moves_the_path_for_a_part_rendered_from_a_seek(self):
+        expr = mf.build_offset_expr([(0.0, 0), (5.0, 0), (5.6, -80)], time_shift=4.0)
+        self.assertEqual(_eval_expr(expr, 0.9), 0)
+        self.assertEqual(_eval_expr(expr, 1.6), -80)
+
+    def test_with_offset_clamps_the_window_to_the_frame(self):
+        self.assertEqual(mf.with_offset("277", None, 555), "277")
+        expr = mf.with_offset("20", "-81", 555)
+        self.assertEqual(_eval_expr(expr, 0.0), 0)
+        expr = mf.with_offset("540", "81", 555)
+        self.assertEqual(_eval_expr(expr, 0.0), 555)
+        expr = mf.with_offset("277", "-81", 555)
+        self.assertEqual(_eval_expr(expr, 0.0), 196)
+
+
 class ReExportTests(unittest.TestCase):
     def test_video_processor_reexports_motion_helpers(self):
         from services import video_processor as vp

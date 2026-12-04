@@ -868,5 +868,72 @@ class VideoProcessorTests(unittest.TestCase):
         self.assertEqual(result, "ok.mp4")
 
 
+def _profile(cx, yaw, fw=140):
+    return {"cx": float(cx), "cy": 400.0, "fw": fw, "fh": fw * 2, "confidence": 0.9, "yaw": yaw}
+
+
+class LookRoomCropTests(unittest.TestCase):
+    """The Nativity case: a 960x720 stage shot, a 405-wide crop held at
+    x=277 while the speaker turns to his left (image left) for seconds."""
+
+    WIDTH, CROP_W = 960, 405
+
+    def test_no_landmarks_leaves_the_crop_exactly_as_it_was(self):
+        detections = [(i / 10, [{"cx": 430.0, "cy": 400.0, "fw": 140, "fh": 280}]) for i in range(80)]
+        self.assertEqual(vp._look_room_x("277", [(0.0, 277)], detections, self.CROP_W, self.WIDTH), "277")
+
+    def test_a_profile_opens_the_frame_in_front_of_the_face(self):
+        detections = (
+            [(i / 10, [_profile(530, -0.2)]) for i in range(30)]
+            + [(3 + i / 10, [_profile(430, -0.5)]) for i in range(70)]
+        )
+        expr = vp._look_room_x("277", [(0.0, 277)], detections, self.CROP_W, self.WIDTH)
+        self.assertIn("clip(", expr)
+        early = _evaluate(expr, 1.0)
+        late = _evaluate(expr, 8.0)
+        self.assertLess(late, early)
+        # The face sits right of centre once it turns, with the open side ahead.
+        face_in_crop = (430 - late) / self.CROP_W
+        self.assertGreater(face_in_crop, 0.5)
+        self.assertLess(face_in_crop, 0.5 + vp_helpers_limit())
+
+    def test_faces_outside_the_crop_are_not_followed(self):
+        detections = [(i / 10, [_profile(900, 0.6)]) for i in range(80)]
+        self.assertEqual(vp._look_room_x("100", [(0.0, 100)], detections, self.CROP_W, self.WIDTH), "100")
+
+    def test_ffmpeg_accepts_the_expression_in_both_crop_forms(self):
+        import shutil
+        import subprocess
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            self.skipTest("ffmpeg not on PATH")
+        detections = [(i / 10, [_profile(530, 0.0)]) for i in range(10)] + [
+            (1 + i / 10, [_profile(430, -0.5)]) for i in range(20)
+        ]
+        expr = vp._look_room_x("277", [(0.0, 277)], detections, self.CROP_W, self.WIDTH)
+        for crop in (f"crop=405:720:{expr}:0", f"crop=405:720:x='{expr}':y=0"):
+            result = subprocess.run(
+                [ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=960x720:d=3",
+                 "-vf", crop, "-f", "null", "-"],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+
+def vp_helpers_limit():
+    from services import face_track_helpers
+    return face_track_helpers.LOOK_ROOM_FACE_LIMIT
+
+
+def _evaluate(expr: str, t: float) -> float:
+    py = expr.replace("\\,", ",").replace("if(", "_if(")
+    return eval(py, {
+        "_if": lambda c, a, b: a if c else b,
+        "lt": lambda a, b: a < b,
+        "clip": lambda v, lo, hi: min(max(v, lo), hi),
+        "t": t,
+    })
+
+
 if __name__ == "__main__":
     unittest.main()

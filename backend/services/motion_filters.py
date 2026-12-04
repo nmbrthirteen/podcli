@@ -239,3 +239,32 @@ def simplify_keyframes(keyframes: list, tolerance: int = 5) -> list:
             result.append(keyframes[i])
     result.append(keyframes[-1])
     return result
+
+
+def build_offset_expr(keyframes: list, time_shift: float = 0.0) -> str | None:
+    """A piecewise ffmpeg expression for an offset path: holds, joined by eased ramps.
+
+    keyframes: [(time, offset_px), ...] from look_room_keyframes. time_shift
+    moves the path earlier, for a part rendered from a seek into the clip.
+    """
+    if not keyframes:
+        return None
+    keys = [(t - time_shift, x) for t, x in keyframes]
+    parts = []
+    # Each part only says where it ends: everything before it was taken by
+    # the parts ahead of it in the chain.
+    for (t0, x0), (t1, x1) in zip(keys, keys[1:]):
+        if x0 == x1 or t1 - t0 < 0.01:
+            parts.append(f"if(lt(t\\,{t1:.3f})\\,{x0}\\,")
+            continue
+        p = f"((t-{t0:.3f})/{t1 - t0:.3f})"
+        eased = f"(3*{p}*{p}-2*{p}*{p}*{p})"
+        parts.append(f"if(lt(t\\,{t1:.3f})\\,{x0}+({x1 - x0})*{eased}\\,")
+    return "".join(parts) + str(keys[-1][1]) + ")" * len(parts)
+
+
+def with_offset(base_x_expr: str, offset_expr: str | None, max_x: int) -> str:
+    """Add an offset path to a crop x, clamped so the window stays on the frame."""
+    if not offset_expr:
+        return base_x_expr
+    return f"clip(({base_x_expr})+({offset_expr})\\,0\\,{max_x})"

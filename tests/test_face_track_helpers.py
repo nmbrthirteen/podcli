@@ -473,3 +473,108 @@ class FollowedFaceCxAtTests(unittest.TestCase):
         detections = [(0.0, [{"cx": 950, "fw": 845, "track_id": 0}])]
         tracks = [(0.0, 10.0, "SPEAKER_L", 0, 950.0)]
         self.assertIsNone(fth.followed_face_cx_at(9.0, detections, tracks))
+
+
+class FaceYawTests(unittest.TestCase):
+    def setUp(self):
+        from services import face_detector
+        self.yaw = face_detector.face_yaw
+
+    def test_frontal_face_reads_zero(self):
+        self.assertEqual(self.yaw(400.0, 460.0, 430.0, 140.0), 0.0)
+
+    def test_nose_left_of_the_eyes_points_image_left(self):
+        # The Nativity profile at 266s: nose 35px left of the eye midpoint
+        # on a 140px box.
+        self.assertAlmostEqual(self.yaw(400.0, 440.0, 385.0, 140.0), -0.5)
+
+    def test_nose_right_of_the_eyes_points_image_right(self):
+        self.assertGreater(self.yaw(400.0, 440.0, 450.0, 140.0), 0)
+
+    def test_clamped_and_safe_on_an_empty_box(self):
+        self.assertEqual(self.yaw(0.0, 10.0, 500.0, 20.0), 1.0)
+        self.assertEqual(self.yaw(0.0, 10.0, 5.0, 0.0), 0.0)
+
+
+class LookRoomOffsetTests(unittest.TestCase):
+    CROP_W = 405
+
+    def test_no_landmarks_no_shift(self):
+        self.assertEqual(fth.look_room_offset(None, self.CROP_W), 0.0)
+
+    def test_near_frontal_faces_get_none(self):
+        for yaw in (0.0, 0.1, -0.15):
+            self.assertEqual(fth.look_room_offset(yaw, self.CROP_W), 0.0)
+
+    def test_profile_gets_the_full_shift_towards_where_it_looks(self):
+        full = fth.LOOK_ROOM_MAX_RATIO * self.CROP_W
+        self.assertAlmostEqual(fth.look_room_offset(-0.5, self.CROP_W), -full)
+        self.assertAlmostEqual(fth.look_room_offset(0.9, self.CROP_W), full)
+
+    def test_grows_with_the_turn(self):
+        shifts = [fth.look_room_offset(-y / 20, self.CROP_W) for y in range(0, 12)]
+        self.assertEqual(shifts, sorted(shifts, reverse=True))
+
+    def test_limit_keeps_the_face_in_the_middle_of_the_crop(self):
+        reach = fth.LOOK_ROOM_FACE_LIMIT * self.CROP_W
+        # A camera already lagging 100px behind a face that looks right:
+        # the full shift would push the face out past the edge.
+        off = fth.limit_look_room(81.0, face_cx=600.0, camera_center=700.0, crop_w=self.CROP_W)
+        new_center = 700.0 + off
+        self.assertLessEqual(abs(600.0 - new_center), reach + 1e-9)
+        # A face at the centre keeps its whole shift.
+        self.assertEqual(fth.limit_look_room(-81.0, 500.0, 500.0, self.CROP_W), -81.0)
+
+
+class LookRoomKeyframesTests(unittest.TestCase):
+    CROP_W = 405
+
+    def _samples(self, spans, fps=10, noise=0.0):
+        out, t = [], 0.0
+        for seconds, value in spans:
+            for i in range(int(seconds * fps)):
+                wobble = noise if i % 2 else -noise
+                out.append((round(t, 3), None if value is None else value + wobble))
+                t += 1.0 / fps
+        return out
+
+    def test_nothing_to_shift_returns_empty(self):
+        self.assertEqual(fth.look_room_keyframes([], self.CROP_W), [])
+        self.assertEqual(fth.look_room_keyframes([(0.0, None), (0.1, None)], self.CROP_W), [])
+        self.assertEqual(fth.look_room_keyframes(self._samples([(5, 0.0)]), self.CROP_W), [])
+
+    def test_a_held_profile_is_one_flat_key(self):
+        keys = fth.look_room_keyframes(self._samples([(6, -81.0)]), self.CROP_W)
+        self.assertEqual(keys, [(0.0, -81)])
+
+    def test_a_turn_is_one_ramp_and_landmark_noise_never_moves_it(self):
+        samples = self._samples([(3, 0.0), (5, -81.0)], noise=15.0)
+        keys = fth.look_room_keyframes(samples, self.CROP_W)
+        self.assertEqual(len(keys), 3, keys)
+        (_, start), (t0, before), (t1, after) = keys
+        self.assertEqual(start, before)
+        self.assertLess(abs(before), 20)
+        self.assertLess(abs(after + 81), 20)
+        self.assertAlmostEqual(t1 - t0, 0.6, places=3)
+        self.assertLess(abs(t0 - 2.7), 0.4)
+
+    def test_a_single_frame_glitch_is_filtered_out(self):
+        samples = self._samples([(4, 0.0)])
+        samples[20] = (samples[20][0], -81.0)
+        self.assertEqual(fth.look_room_keyframes(samples, self.CROP_W), [])
+
+    def test_gaps_without_a_face_hold_the_last_shift(self):
+        samples = self._samples([(3, -81.0), (2, None), (3, -81.0)])
+        self.assertEqual(fth.look_room_keyframes(samples, self.CROP_W), [(0.0, -81)])
+
+    def test_ramps_never_overlap_and_time_only_moves_forward(self):
+        samples = self._samples([(1, 0.0), (1, -81.0)] * 20)
+        keys = fth.look_room_keyframes(samples, self.CROP_W)
+        times = [t for t, _ in keys]
+        self.assertEqual(times, sorted(times))
+
+    def test_change_count_is_capped(self):
+        samples = self._samples([(1.5, 0.0), (1.5, -81.0)] * 60)
+        keys = fth.look_room_keyframes(samples, self.CROP_W, max_changes=10)
+        moves = sum(1 for (_, a), (_, b) in zip(keys, keys[1:]) if a != b)
+        self.assertLessEqual(moves, 10)
