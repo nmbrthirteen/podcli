@@ -64,6 +64,7 @@ from services.captions_burn import (
 from services.local_reframe import (
     detect_local_speaker_reframe_plan as _detect_local_speaker_reframe_plan,
 )
+from services.layouts import Box, blurred_fit_graph, even
 import sys
 
 
@@ -515,13 +516,11 @@ def crop_to_vertical(
                     reason="no face map, no speaker labels and no face found in this window",
                 )
             # Wide source with no face detected: blurred background + sharp center.
-            # Scales source to fill 9:16 height → blur → overlay sharp fit-to-width.
-            vf_complex = (
-                f"split[bg][fg];"
-                f"[bg]{_scale(-2, target_h, input_path)},crop={target_w}:{target_h}:(iw-{target_w})/2:0,"
-                f"boxblur=25:3[bbg];"
-                f"[fg]{_scale(target_w, -2, input_path)}[sfg];"
-                f"[bbg][sfg]overlay=0:(H-h)/2[v]"
+            # The wide layout draws the same picture, darkened.
+            fg_h = even(target_w / source_ratio)
+            vf_complex = blurred_fit_graph(
+                input_path, target_w, target_h,
+                Box(0, even((target_h - fg_h) / 2.0), target_w, fg_h), darken=False,
             )
             return _run_ffmpeg_with_fallback(
                 intermediate=True,

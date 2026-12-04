@@ -17,6 +17,8 @@ import math
 import os
 from typing import Any, Callable, Optional
 
+from services.layouts import LAYOUTS
+
 RECIPE_VERSION = 1
 
 SETTING_KEYS = (
@@ -38,6 +40,7 @@ SETTING_KEYS = (
     "theme",
     "font_family",
     "crop_strategy",
+    "layout",
     "format",
     "allow_ass_fallback",
     "use_ass_captions",
@@ -130,6 +133,8 @@ def apply_changes(recipe: dict, changes: dict) -> dict:
         if key in CLIP_KEYS:
             updated[key] = value
         elif key in SETTING_KEYS:
+            if key == "layout" and value is not None and value not in LAYOUTS:
+                raise ValueError(f"layout must be one of {', '.join(LAYOUTS)}")
             if value is None:
                 updated["settings"].pop(key, None)
             else:
