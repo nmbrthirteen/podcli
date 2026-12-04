@@ -6,6 +6,7 @@ Single source of truth used by CLI, Web UI, and MCP.
 
 import json
 import os
+import re
 from utils.log import warn as log_warn
 import subprocess
 import sys
@@ -56,6 +57,58 @@ def _sample_lines(lines: list[str], max_lines: int = 30) -> list[str]:
     return [lines[i] for i in picked]
 
 
+# Template slots a model copies from the prompt or the knowledge base, such as
+# "[Guest name]", "{{host}}" or "{topic}". A markdown link "[text](url)" is
+# real text.
+_PLACEHOLDER = re.compile(
+    r"\[[^\[\]\n]{1,80}\](?!\()|\{\{[^{}\n]{1,80}\}\}|\{[A-Za-z_][\w ]{0,40}\}"
+)
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
+_HEADERS = (
+    ("TITLES", "titles"),
+    ("TOP PICK", "top_pick"),
+    ("DESCRIPTION", "description"),
+    ("TAGS", "tags"),
+    ("HASHTAGS", "hashtags"),
+)
+
+
+def _header(stripped: str) -> Optional[str]:
+    upper = stripped.upper()
+    return next((name for prefix, name in _HEADERS if upper.startswith(prefix)), None)
+
+
+def find_placeholders(text: str) -> list[str]:
+    return _PLACEHOLDER.findall(text or "")
+
+
+def strip_placeholders(raw_text: str) -> str:
+    """Remove whatever still carries a template slot: the sentence in a title
+    or description, the item in a tag or hashtag list, the whole TOP PICK line."""
+    out = []
+    section = ""
+    for line in raw_text.split("\n"):
+        stripped = line.strip()
+        header = _header(stripped)
+        if header:
+            section = header
+            if not find_placeholders(stripped):
+                out.append(line)
+            continue
+        if not find_placeholders(stripped):
+            out.append(line)
+            continue
+        if section == "tags":
+            kept = [t.strip() for t in stripped.split(",") if t.strip() and not find_placeholders(t)]
+        elif section == "hashtags":
+            kept = [t for t in stripped.split() if not find_placeholders(t)]
+        else:
+            kept = [t for t in _SENTENCE_SPLIT.split(stripped) if not find_placeholders(t)]
+        if kept:
+            out.append((", " if section == "tags" else " ").join(kept))
+    return "\n".join(out)
+
+
 def _parse_content(raw_text: str) -> dict:
     result = {
         "raw_text": raw_text,
@@ -73,22 +126,13 @@ def _parse_content(raw_text: str) -> dict:
             if section == "description" and result["description"]:
                 result["description"] += "\n"
             continue
-        upper = stripped.upper()
-        if upper.startswith("TITLES"):
-            section = "titles"
-            continue
-        elif upper.startswith("TOP PICK"):
+        header = _header(stripped)
+        if header == "top_pick":
             result["top_pick"] = stripped
             section = ""
             continue
-        elif upper.startswith("DESCRIPTION"):
-            section = "description"
-            continue
-        elif upper.startswith("TAGS"):
-            section = "tags"
-            continue
-        elif upper.startswith("HASHTAGS"):
-            section = "hashtags"
+        if header:
+            section = header
             continue
 
         if section == "titles" and stripped[0:1].isdigit() and ". " in stripped[:4]:
@@ -291,7 +335,7 @@ EPISODE: "{clip.get('title', '')}"
 TRANSCRIPT EXCERPT:
 {chr(10).join(_sample_lines(clip_transcript))}
 
-Generate exactly this (no other text):
+Generate exactly this (no other text). Fill every [bracketed] slot with real text and never output one:
 
 TITLES (8 options, 50-70 chars, keyword-first, follow title spec):
 1. [title]
@@ -307,7 +351,7 @@ TOP PICK: [number], [why]
 DESCRIPTION:
 [hook line under 100 chars]
 [2-3 short paragraphs: what the episode covers and why it matters]
-[guest attribution line]
+[who is speaking, only if the transcript names them; otherwise leave this line out]
 
 TAGS:
 [comma-separated, 10-15 tags for YouTube]
@@ -327,7 +371,7 @@ Content type: {clip.get('content_type', 'unknown')}
 TRANSCRIPT EXCERPT:
 {chr(10).join(clip_transcript[:30])}
 
-Generate exactly this (no other text):
+Generate exactly this (no other text). Fill every [bracketed] slot with real text and never output one:
 
 TITLES (8 options, 40-60 chars, keyword-first, follow title spec):
 1. [title]
@@ -342,7 +386,7 @@ TOP PICK: [number], [why]
 
 DESCRIPTION:
 [hook line under 100 chars]
-[guest attribution line]
+[who is speaking, only if the transcript names them; otherwise leave this line out]
 
 TAGS:
 [comma-separated, 8-12 tags for YouTube]
@@ -404,6 +448,26 @@ HASHTAGS:
         if not attempt.ok:
             return None
         raw_text, engine_used = attempt.text, attempt.provider
+
+    leaks = find_placeholders(raw_text)
+    if leaks:
+        if progress_callback:
+            progress_callback(80, "Rewriting lines that kept template placeholders...")
+        # Leads the prompt so the Codex cut never drops it.
+        fix = (
+            f"Your last answer kept template placeholders: {', '.join(sorted(set(leaks)))}. "
+            "Write real text from the transcript instead, or leave that sentence out.\n\n"
+        )
+        retry = ai_provider.generate(
+            fix + prompt,
+            timeout=120,
+            project_dir=project_dir,
+            adapt=_shorten_for_codex,
+            accept=usable,
+        )
+        if retry.ok:
+            raw_text, engine_used = retry.text, retry.provider
+    raw_text = strip_placeholders(raw_text)
 
     if progress_callback:
         progress_callback(90, "Parsing content...")
