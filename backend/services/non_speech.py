@@ -7,10 +7,30 @@ several of them ("[", "Laughter", "]"), so a per-token check misses it.
 _CLOSERS = {"[": "]", "(": ")"}
 _TRAILING_PUNCT = ".,!?;:"
 _MAX_TAG_WORDS = 4
+# Whisper keeps square brackets for sound events, but people speak in
+# parentheses too ("It was (2019)."), so a parenthesis needs a sound word.
+_SOUND_WORDS = {
+    "applause", "applauding", "clapping", "cheering", "cheers",
+    "laugh", "laughs", "laughing", "laughter",
+    "chuckle", "chuckles", "chuckling", "giggle", "giggles", "giggling",
+    "music", "singing", "humming", "whistling",
+    "sigh", "sighs", "sighing", "gasp", "gasps", "groan", "groans",
+    "cough", "coughs", "coughing", "sniff", "sniffs",
+    "inaudible", "indistinct", "unintelligible", "crosstalk",
+    "silence", "noise", "static", "beep", "bleep",
+}
 
 
 def _text(word: dict) -> str:
     return str(word.get("word", "")).strip()
+
+
+def _label(run: list[dict]) -> str:
+    return " ".join(_text(w) for w in run).rstrip(_TRAILING_PUNCT)[1:-1].strip()
+
+
+def _is_sound_label(label: str) -> bool:
+    return any(part.strip(_TRAILING_PUNCT).lower() in _SOUND_WORDS for part in label.split())
 
 
 def _tag_end(words: list[dict], i: int) -> int | None:
@@ -24,6 +44,8 @@ def _tag_end(words: list[dict], i: int) -> int | None:
         if j > i and part[:1] in _CLOSERS:
             return None
         if part.endswith(closer):
+            if closer == ")" and not _is_sound_label(_label(words[i:j + 1])):
+                return None
             return j
     return None
 
@@ -48,7 +70,6 @@ def split_non_speech(words: list[dict]) -> tuple[list[dict], list[dict]]:
             i += 1
             continue
         run = words[i:end + 1]
-        label = " ".join(_text(w) for w in run).rstrip(_TRAILING_PUNCT)[1:-1].strip()
-        events.append({"label": label, "start": run[0]["start"], "end": run[-1]["end"]})
+        events.append({"label": _label(run), "start": run[0]["start"], "end": run[-1]["end"]})
         i = end + 1
     return speech, events

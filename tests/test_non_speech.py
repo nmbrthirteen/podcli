@@ -35,11 +35,27 @@ class SplitNonSpeechTests(unittest.TestCase):
         self.assertEqual(len(speech), 3)
         self.assertEqual(events, [])
 
+    def test_a_spoken_parenthetical_stays_speech(self):
+        speech, events = split_non_speech(_words("It", "was", "(2019)."))
+        self.assertEqual([w["word"] for w in speech], ["It", "was", "(2019)."])
+        self.assertEqual(events, [])
+
+    def test_a_spoken_phrase_in_parentheses_stays_speech(self):
+        speech, events = split_non_speech(_words("and", "(so", "I", "said)", "no"))
+        self.assertEqual(len(speech), 5)
+        self.assertEqual(events, [])
+
+    def test_a_parenthesized_sound_label_is_a_tag(self):
+        speech, events = split_non_speech(_words("(upbeat", "music)", "(Laughter)", "Hi"))
+        self.assertEqual([w["word"] for w in speech], ["Hi"])
+        self.assertEqual([e["label"] for e in events], ["upbeat music", "Laughter"])
+
     def test_is_non_speech(self):
         self.assertTrue(is_non_speech({"word": "[Laughter]"}))
         self.assertTrue(is_non_speech({"word": " (music) "}))
         self.assertFalse(is_non_speech({"word": "["}))
         self.assertFalse(is_non_speech({"word": "Laughter"}))
+        self.assertFalse(is_non_speech({"word": "(2019)."}))
 
 
 if __name__ == "__main__":
