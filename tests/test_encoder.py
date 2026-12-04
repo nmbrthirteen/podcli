@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -147,7 +148,7 @@ class HdrSourceTests(unittest.TestCase):
         )
 
     def test_hdr_is_tone_mapped_before_the_scale(self):
-        lut_chain = "scale=in_color_matrix=bt2020:in_range=tv,format=gbrp16le,lut3d=file='"
+        lut_chain = "scale=in_color_matrix=bt2020:in_range=tv,format=gbrp16le,lut3d=file="
         cases = (
             (True, "arib-std-b67", "zscale=tin=arib-std-b67:"),
             (False, "arib-std-b67", lut_chain),
@@ -168,10 +169,12 @@ class HdrSourceTests(unittest.TestCase):
                 mock.patch.object(encoder, "ffmpeg_has_filter", return_value=False):
             vf = encoder.hdr_to_sdr_filter("smpte2084", "pc")
             self.assertTrue(vf.startswith("scale=in_color_matrix=bt2020:in_range=pc,"), vf)
-            cube = vf.split("lut3d=file='")[1].split("'")[0]
-            self.assertTrue(cube.startswith(td))
-            self.assertTrue(os.path.exists(cube))
+            cube = next(Path(td, "color").glob("smpte2084-*.cube")).as_posix()
+            self.assertIn(f"lut3d=file={encoder.filter_path(cube)},", vf)
             self.assertTrue(vf.endswith("scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"))
+
+    def test_a_windows_drive_letter_is_escaped_for_the_filter_graph(self):
+        self.assertEqual(encoder.filter_path("C:/Temp/a b/x.cube"), r"C\\:/Temp/a b/x.cube")
 
     def test_zscale_chain_runs_where_ffmpeg_has_it(self):
         import shutil

@@ -151,10 +151,21 @@ def hdr_to_sdr_filter(transfer: str, source_range: str = "tv") -> str:
         cube = Path(hdr_lut.cube_path(transfer, paths["cache"])).as_posix()
         return (
             f"scale=in_color_matrix=bt2020:in_range={source_range},format=gbrp16le,"
-            f"lut3d=file='{cube}',"
+            f"lut3d=file={filter_path(cube)},"
             "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"
         )
     return "colorspace=all=bt709:iall=bt2020"
+
+
+def filter_path(path: str) -> str:
+    """A file path escaped for an option value inside an ffmpeg filter graph.
+
+    Two parsers read it: the graph splits on , ; [ ] and the filter splits its
+    options on :, and each strips one level of backslashes. A Windows drive
+    letter's colon is the case that breaks unescaped.
+    """
+    option = path.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
+    return "".join(f"\\{ch}" if ch in "\\'[],;" else ch for ch in option)
 
 
 def scale_filter(
