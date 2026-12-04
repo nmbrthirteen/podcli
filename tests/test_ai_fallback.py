@@ -366,6 +366,63 @@ class AIFallbackTests(unittest.TestCase):
         self.assertEqual([c["title"] for c in clips], ["Fifty seconds", "Eighteen seconds"])
         self.assertEqual([c["duration"] for c in clips], [50, 18])
 
+    def test_suggest_with_claude_rechecks_clips_trimmed_by_an_excluded_range(self):
+        segments = [
+            {"start": 0.0, "end": 6.0, "speaker": "SPEAKER_00", "text": "One."},
+            {"start": 6.0, "end": 10.5, "speaker": "SPEAKER_00", "text": "Two."},
+            {"start": 10.5, "end": 12.0, "speaker": "SPEAKER_00", "text": "Three."},
+            {"start": 12.0, "end": 22.5, "speaker": "SPEAKER_00", "text": "Four."},
+        ]
+
+        def clip(title, start, end, score):
+            return {
+                "title": title, "start_second": start, "end_second": end,
+                "segments": [{"start": start, "end": end}], "content_type": "hot_take",
+                "scores": {"standalone": score, "hook": score, "relevance": score, "quotability": score},
+                "quote": title, "why": "Strong.",
+            }
+
+        payload = json.dumps({"clips": [clip("A", 0.0, 12.0, 5), clip("B", 10.5, 22.5, 3)]})
+        with mock.patch.object(
+            ap, "_chain", return_value=[("cli", "/tmp/claude", "claude")],
+        ), mock.patch.object(
+            ai,
+            "_run_ai_command",
+            return_value=subprocess.CompletedProcess(args=["claude"], returncode=0, stdout=payload, stderr=""),
+        ):
+            clips = cs.suggest_with_claude(
+                segments=segments,
+                top_n=10,
+                exclude_clips=[{"start_second": 0.0, "end_second": 6.0}],
+                bounds=cs.ClipBounds.of("vertical", dur_min=5, dur_max=45),
+            )
+
+        self.assertEqual(len(clips), 2)
+        self.assertFalse(cs._shares_too_much(clips[0], clips[1]))
+
+    def test_initial_bucket_search_trims_overlaps_with_the_default_bounds(self):
+        segments = [
+            {"start": float(i * 330), "end": float(i * 330 + 330), "speaker": "SPEAKER_00",
+             "text": f"Segment {i} " + "filler " * 3000 + "done."}
+            for i in range(20)
+        ]
+
+        def fake_suggest(*, segments, top_n, **kw):
+            if segments[0]["start"] != 0.0:
+                return None
+            return [
+                {"title": "Higher", "score": 9.0, "start_second": 300.0, "end_second": 340.0,
+                 "segments": [{"start": 300.0, "end": 340.0}]},
+                {"title": "Lower", "score": 5.0, "start_second": 335.0, "end_second": 700.0,
+                 "segments": [{"start": 335.0, "end": 700.0}]},
+            ]
+
+        with mock.patch.object(cs, "suggest_with_claude", side_effect=fake_suggest):
+            clips = cs.suggest_initial_with_claude(segments=segments, top_n=2)
+
+        self.assertEqual([c["title"] for c in clips], ["Higher", "Lower"])
+        self.assertEqual(clips[1]["segments"], [{"start": 660.0, "end": 700.0}])
+
     def test_suggest_with_claude_reports_actual_timeout_limit(self):
         segments = [
             {"start": 0.0, "end": 20.0, "speaker": "SPEAKER_00", "text": "Short segment one."},

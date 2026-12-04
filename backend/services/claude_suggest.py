@@ -605,18 +605,25 @@ def _cropped(clip: dict, start: float, end: float) -> dict:
 def _trim_clear_of(
     clip: dict, other: dict, sentences: tuple[list[float], list[float]], min_seconds: float,
 ) -> Optional[dict]:
-    """The clip cut back to a sentence boundary outside `other`, or None when
-    what is left is under min_seconds."""
+    """The clip cut back to a sentence boundary outside the parts of `other`
+    it plays, or None when what is left is under min_seconds."""
     ends, starts = sentences
     start = float(clip.get("start_second", 0))
     end = float(clip.get("end_second", 0))
-    other_start = float(other.get("start_second", 0))
-    other_end = float(other.get("end_second", 0))
+    mine = _kept_ranges(clip)
+    # Only the kept ranges that actually play the same lines bound the crop.
+    # A gap between two kept ranges of `other` is free to use.
+    conflicts = [
+        (os_, oe) for os_, oe in _kept_ranges(other)
+        if any(min(oe, e) > max(os_, s) for s, e in mine)
+    ]
+    first_conflict = min(os_ for os_, _ in conflicts)
+    last_conflict = max(oe for _, oe in conflicts)
     options = []
-    head_end = max((t for t in ends if start < t <= other_start), default=None)
+    head_end = max((t for t in ends if start < t <= first_conflict), default=None)
     if head_end is not None:
         options.append(_cropped(clip, start, head_end))
-    tail_start = min((t for t in starts if other_end <= t < end), default=None)
+    tail_start = min((t for t in starts if last_conflict <= t < end), default=None)
     if tail_start is not None:
         options.append(_cropped(clip, tail_start, end))
     options = [c for c in options if _kept_seconds(c) >= min_seconds and not _shares_too_much(c, other)]
@@ -646,40 +653,26 @@ def _dedupe_clips_by_range(
     clips: list[dict],
     transcript: Optional[list[dict]] = None,
     bounds: ClipBounds | None = None,
+    exclude_clips: Optional[list[dict]] = None,
 ) -> list[dict]:
-    """Keep clips that share almost no time, sorted by start time.
+    """Keep clips that share almost no time with each other or with
+    exclude_clips, sorted by start time.
 
     The higher-scored clip of an overlapping pair survives. With the transcript
     and bounds, the other one is cut back to a sentence boundary instead of
-    dropped when what is left still meets the minimum length.
+    dropped when what is left still meets the minimum length. The prompt
+    already asks the AI to skip excluded ranges; this enforces it if it doesn't.
     """
+    excluded = list(exclude_clips or [])
     kept: list[dict] = []
     min_seconds = bounds.dur_min if bounds else None
     for clip in sorted(clips, key=lambda c: c.get("score", 0), reverse=True):
-        clear = _clear_of(clip, kept, transcript, min_seconds)
+        # Checked against both at once: a trim for one can shorten the clip
+        # enough to break the share limit against the other.
+        clear = _clear_of(clip, excluded + kept, transcript, min_seconds)
         if clear is not None:
             kept.append(clear)
     return sorted(kept, key=lambda c: c.get("start_second", 0))
-
-
-def _drop_clips_overlapping(
-    clips: list[dict],
-    exclude_clips: list[dict],
-    transcript: Optional[list[dict]] = None,
-    bounds: ClipBounds | None = None,
-) -> list[dict]:
-    """Keep clips clear of the excluded ranges, trimmed or dropped like in
-    _dedupe_clips_by_range. The prompt already asks the AI to skip these; this
-    enforces it if it doesn't."""
-    if not exclude_clips:
-        return clips
-    min_seconds = bounds.dur_min if bounds else None
-    kept = []
-    for clip in clips:
-        clear = _clear_of(clip, exclude_clips, transcript, min_seconds)
-        if clear is not None:
-            kept.append(clear)
-    return kept
 
 
 def _select_top_by_score(clips: list[dict], top_n: int) -> list[dict]:
@@ -1040,9 +1033,7 @@ def suggest_with_claude(
     # attempts routinely surface the same strong moment, and without this the
     # top N would be the same clip repeated.
     selected = _select_top_by_score(
-        _drop_clips_overlapping(
-            _dedupe_clips_by_range(normalized, segments, bounds), exclude_clips or [], segments, bounds,
-        ),
+        _dedupe_clips_by_range(normalized, segments, bounds, exclude_clips),
         top_n,
     )
 
@@ -1079,6 +1070,7 @@ def suggest_initial_with_claude(
     winners.
     """
     exclude_clips = exclude_clips or []
+    bounds = bounds or ClipBounds.of()
     if not _should_bucket_initial_selection(segments):
         candidates = suggest_with_claude(
             segments=segments,

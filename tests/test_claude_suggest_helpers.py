@@ -232,10 +232,44 @@ class OverlapRejectionTests(unittest.TestCase):
         self.assertEqual(len(cs._dedupe_clips_by_range([a, b])), 1)
 
     def test_excluded_clip_overlap_uses_the_same_rule(self):
-        out = cs._drop_clips_overlapping(
-            [self._picasso()], [self._afraid()], self._transcript(), cs.ClipBounds.of("vertical"),
+        out = cs._dedupe_clips_by_range(
+            [self._picasso()], self._transcript(), cs.ClipBounds.of("vertical"), [self._afraid()],
         )
         self.assertEqual(out[0]["start_second"], 373.6)
+
+    def test_crop_lands_in_the_gap_between_the_other_clips_kept_ranges(self):
+        higher = {
+            "title": "Higher", "score": 9, "start_second": 0.0, "end_second": 100.0,
+            "segments": [{"start": 0.0, "end": 20.0}, {"start": 80.0, "end": 100.0}],
+        }
+        lower = {"title": "Lower", "score": 5, "start_second": 15.0, "end_second": 45.0}
+        transcript = [
+            {"start": 0.0, "end": 20.0, "text": "First point."},
+            {"start": 20.0, "end": 45.0, "text": "Second point."},
+            {"start": 45.0, "end": 80.0, "text": "Third point."},
+            {"start": 80.0, "end": 100.0, "text": "Fourth point."},
+        ]
+        out = cs._dedupe_clips_by_range([higher, lower], transcript, cs.ClipBounds.of("vertical"))
+        self.assertEqual([c["title"] for c in out], ["Higher", "Lower"])
+        self.assertEqual(out[1]["segments"], [{"start": 20.0, "end": 45.0}])
+
+    def test_a_clip_trimmed_by_an_excluded_range_is_rechecked_against_the_pool(self):
+        a = {"title": "A", "score": 9, "start_second": 0.0, "end_second": 12.0}
+        b = {"title": "B", "score": 5, "start_second": 10.5, "end_second": 22.5}
+        excluded = {"start_second": 0.0, "end_second": 6.0}
+        transcript = [
+            {"start": 0.0, "end": 6.0, "text": "One."},
+            {"start": 6.0, "end": 10.5, "text": "Two."},
+            {"start": 10.5, "end": 12.0, "text": "Three."},
+            {"start": 12.0, "end": 22.5, "text": "Four."},
+        ]
+        out = cs._dedupe_clips_by_range(
+            [a, b], transcript, cs.ClipBounds.of("vertical", dur_min=5, dur_max=45), [excluded],
+        )
+        self.assertEqual([c["segments"] for c in out], [
+            [{"start": 6.0, "end": 12.0}],
+            [{"start": 12.0, "end": 22.5}],
+        ])
 
 
 class BucketCoverageTests(unittest.TestCase):
