@@ -32,6 +32,7 @@ import numpy as np
 
 from config.paths import paths
 from services import multicam_signal as sig
+from services.encoder import filter_path
 from services.media_probe import get_video_info
 from utils.proc import run as proc_run
 
@@ -1731,22 +1732,12 @@ def _picture(session: MulticamSession, cam: Source, tl: float, width: int, heigh
     return ["-ss", f"{max(0.0, src.source_in(tl, span)):.4f}", "-i", src.path], f"[0:v:0]{crop}{_lut_step(src)}{fit}[pic]"
 
 
-def _filter_path(path: str) -> str:
-    """A file path escaped for an option value inside an ffmpeg filter graph.
-
-    Two parsers read it: the graph splits on , ; [ ] and the filter splits its
-    options on :, and each strips one level of backslashes.
-    """
-    option = path.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
-    return "".join(f"\\{ch}" if ch in "\\'[],;" else ch for ch in option)
-
-
 def _lut_step(s: Source) -> str:
     """The file's input LUT as a filter step ending in a comma, or ''.
 
     It runs before scaling and padding, so it maps the camera's own pixels and never tints the bars.
     """
-    return f"lut3d=file={_filter_path(s.input_lut)}," if s.input_lut else ""
+    return f"lut3d=file={filter_path(s.input_lut)}," if s.input_lut else ""
 
 
 def _check_luts_exist(session: MulticamSession) -> None:
