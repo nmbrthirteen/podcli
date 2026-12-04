@@ -455,3 +455,9 @@ def test_process_json_carries_timelines():
     cli_mod._emit_process_json(json_out=out, video_path="ep.mp4", output_dir="/x", quality="high",
                                clips=[], results=[], interrupted=False)
     assert "timelines" not in json.loads(out.getvalue())
+
+
+def test_process_timelines_use_the_episode_language():
+    assert cli_mod._caption_language({"language": "ka"}, {}) == "ka"
+    assert cli_mod._caption_language({"language": "und"}, {"language": "es"}) == "es"
+    assert cli_mod._caption_language({}, {}) == "en"

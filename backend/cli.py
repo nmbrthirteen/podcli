@@ -1236,6 +1236,14 @@ def _emit_process_json(*, json_out, video_path, output_dir, quality, clips, resu
     print(json.dumps(payload, ensure_ascii=False), file=json_out, flush=True)
 
 
+def _caption_language(transcript: dict, config: dict) -> str:
+    """The episode's language code for timeline captions. Parsed transcripts say "und" when they cannot tell."""
+    detected = transcript.get("language")
+    if detected and detected != "und":
+        return detected
+    return config.get("language") or "en"
+
+
 def cmd_process(args):
     """Full auto pipeline: transcribe → suggest → export."""
     from services.clip_generator import generate_clip
@@ -1670,6 +1678,7 @@ def cmd_process(args):
         "engine": result.get("engine") or cache_key["engine"],
         "model": result.get("model_size") or cache_key["model_size"],
     }
+    caption_language = _caption_language(result, config)
 
     # Apply word corrections (Whisper misheard proper nouns, brand names)
     from services.corrections import apply_corrections
@@ -2228,7 +2237,7 @@ def cmd_process(args):
     if getattr(args, "timelines", False) and success:
         from services.timeline_export import TARGETS, export_timelines
         try:
-            timelines = export_timelines(output_dir, list(TARGETS))
+            timelines = export_timelines(output_dir, list(TARGETS), language=caption_language)
             for target, path in timelines["timelines"].items():
                 print(f"  ✓ {target} timeline: {path}")
             for path in timelines.get("resolve_all", [])[1:]:
