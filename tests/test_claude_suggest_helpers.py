@@ -168,6 +168,76 @@ class DedupeClipsTests(unittest.TestCase):
         self.assertEqual(starts, sorted(starts))
 
 
+class OverlapRejectionTests(unittest.TestCase):
+    """The pair from a real episode: both clips played 367.6-373.6."""
+
+    def _afraid(self, score=8):
+        return {
+            "title": "Afraid to be wrong", "score": score,
+            "start_second": 345.6, "end_second": 373.6,
+            "segments": [{"start": 345.6, "end": 354.6}, {"start": 357.6, "end": 373.6}],
+            "hook": None,
+        }
+
+    def _picasso(self, score=7):
+        return {
+            "title": "Picasso", "score": score,
+            "start_second": 367.6, "end_second": 393.6,
+            "segments": [{"start": 367.6, "end": 393.6}],
+            "hook": {"start": 390.0, "end": 393.0, "mode": "repeat"},
+        }
+
+    def _transcript(self):
+        return [
+            {"start": 341.6, "end": 345.6, "text": "They're not frightened of being wrong."},
+            {"start": 345.6, "end": 361.6, "text": "Now, I don't mean to say that being wrong is creative."},
+            {"start": 361.6, "end": 367.6, "text": "We stigmatise mistakes."},
+            {"start": 367.6, "end": 373.6, "text": "And we're now running systems where mistakes are the worst thing you can make."},
+            {"start": 373.6, "end": 378.6, "text": "And the result is that we are educating people out of their creative capacities."},
+            {"start": 378.6, "end": 393.6, "text": "Picasso once said this."},
+            {"start": 393.6, "end": 396.0, "text": "So why is this?"},
+        ]
+
+    def test_six_seconds_shared_is_rejected_without_a_transcript(self):
+        out = cs._dedupe_clips_by_range([self._afraid(), self._picasso()])
+        self.assertEqual([c["title"] for c in out], ["Afraid to be wrong"])
+
+    def test_lower_scored_clip_is_trimmed_to_a_sentence_start(self):
+        out = cs._dedupe_clips_by_range(
+            [self._afraid(), self._picasso()], self._transcript(), cs.ClipBounds.of("vertical"),
+        )
+        self.assertEqual(len(out), 2)
+        picasso = out[1]
+        self.assertEqual(picasso["start_second"], 373.6)
+        self.assertEqual(picasso["segments"], [{"start": 373.6, "end": 393.6}])
+        self.assertEqual(picasso["duration"], 20)
+        self.assertEqual(picasso["hook"], {"start": 390.0, "end": 393.0, "mode": "repeat"})
+
+    def test_trimmed_clip_under_the_minimum_is_dropped(self):
+        afraid = self._afraid(score=6)
+        picasso = self._picasso(score=9)
+        out = cs._dedupe_clips_by_range([afraid, picasso], self._transcript(), cs.ClipBounds.of("vertical"))
+        # Cut back to 367.6, Afraid keeps 19 s, under the 20 s minimum.
+        self.assertEqual([c["title"] for c in out], ["Picasso"])
+
+    def test_one_and_a_half_seconds_is_allowed(self):
+        a = {"start_second": 10.0, "end_second": 40.0, "score": 2}
+        b = {"start_second": 38.5, "end_second": 70.0, "score": 1}
+        self.assertEqual(len(cs._dedupe_clips_by_range([a, b])), 2)
+
+    def test_fifteen_percent_of_a_short_clip_is_the_limit(self):
+        a = {"start_second": 0.0, "end_second": 8.0, "score": 2}
+        b = {"start_second": 6.6, "end_second": 30.0, "score": 1}
+        # 1.4 s shared is over 15% of the 8 s clip.
+        self.assertEqual(len(cs._dedupe_clips_by_range([a, b])), 1)
+
+    def test_excluded_clip_overlap_uses_the_same_rule(self):
+        out = cs._drop_clips_overlapping(
+            [self._picasso()], [self._afraid()], self._transcript(), cs.ClipBounds.of("vertical"),
+        )
+        self.assertEqual(out[0]["start_second"], 373.6)
+
+
 class BucketCoverageTests(unittest.TestCase):
     def test_no_overlap(self):
         clips = [{"start_second": 100, "end_second": 120}]
