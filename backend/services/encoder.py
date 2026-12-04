@@ -117,7 +117,42 @@ DELIVERY_BUFSIZE = "24M"
 INTERMEDIATE_CRF = "10"
 
 
-def scale_filter(width: int, height: int, in_matrix: str = "auto", options: str = "") -> str:
+@functools.lru_cache(maxsize=None)
+def ffmpeg_has_filter(name: str) -> bool:
+    """Whether the ffmpeg on PATH was built with this filter."""
+    try:
+        result = proc_run(["ffmpeg", "-hide_banner", "-filters"], timeout=15, check=False)
+    except (ProcError, FileNotFoundError, OSError):
+        return False
+    return any(line.split()[1:2] == [name] for line in (result.stdout or "").splitlines())
+
+
+def hdr_to_sdr_filter(transfer: str) -> str:
+    """Tone-map BT.2020 frames (HLG, PQ or SDR) to BT.709 SDR.
+
+    zscale needs libzimg, which the bundled ffmpeg is built without.
+    colorspace is native to every build: it converts the gamut and reads the
+    signal through the BT.2020 curve. That matches the SDR fallback HLG was
+    designed for. A PQ source comes out in gamut but darker than a tone map.
+
+    transfer: arib-std-b67, smpte2084 or bt2020-10, from source_hdr_transfer.
+    """
+    if ffmpeg_has_filter("zscale"):
+        return (
+            f"zscale=tin={transfer}:min=bt2020nc:pin=bt2020:t=linear:npl=100,"
+            "format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,"
+            "zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
+        )
+    return "colorspace=all=bt709:iall=bt2020"
+
+
+def scale_filter(
+    width: int,
+    height: int,
+    in_matrix: str = "auto",
+    options: str = "",
+    hdr_transfer: str | None = None,
+) -> str:
     """The scale every reframe uses: lanczos, converted to 709 and tagged so.
 
     A 9:16 crop of a 720p source is upscaled ~2.7x, where bicubic, ffmpeg's
@@ -126,9 +161,16 @@ def scale_filter(width: int, height: int, in_matrix: str = "auto", options: str 
     left off: it took the Nativity reframe's scale from 1.1s to 2.8s.
 
     options: further scale options, e.g. force_original_aspect_ratio=decrease.
+    hdr_transfer: set for an HDR or BT.2020 source. The scale alone converts
+    only the matrix, so an iPhone HLG clip came out with 2020 primaries and
+    the HLG curve under 709 tags: desaturated, with the wrong gamma.
     """
+    tone_map = ""
+    if hdr_transfer:
+        tone_map = hdr_to_sdr_filter(hdr_transfer) + ","
+        in_matrix = "bt709"
     return (
-        f"scale={width}:{height}:flags=lanczos+full_chroma_int"
+        f"{tone_map}scale={width}:{height}:flags=lanczos+full_chroma_int"
         f"{':' + options if options else ''}"
         f":in_color_matrix={in_matrix}:out_color_matrix=bt709:out_range=tv,"
         f"{BT709_FRAMES}"

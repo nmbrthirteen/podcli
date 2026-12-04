@@ -165,20 +165,44 @@ def color_matrix_for(color_space: Optional[str], height: int) -> str:
     return "bt601" if 0 < height < 720 else "bt709"
 
 
+def hdr_transfer_for(transfer: Optional[str], primaries: Optional[str]) -> Optional[str]:
+    """The transfer to tone-map from, or None when the stream is BT.709-class SDR.
+
+    HLG and PQ are HDR. BT.2020 primaries under an SDR transfer still need
+    the gamut converted, so they count too, read through the 2020 curve.
+    """
+    trc = (transfer or "").lower()
+    if trc in ("arib-std-b67", "smpte2084"):
+        return trc
+    if (primaries or "").lower() == "bt2020":
+        return "bt2020-10"
+    return None
+
+
 @functools.lru_cache(maxsize=64)
-def source_color_matrix(path: str) -> str:
-    """The input matrix to convert from when scaling this file."""
+def _source_color(path: str) -> dict:
     cmd = [
         "ffprobe", "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "stream=color_space,height",
+        "-show_entries", "stream=color_space,color_transfer,color_primaries,height",
         "-of", "json", path,
     ]
     try:
         result = proc_run(cmd, timeout=FFMPEG_TIMEOUT, check=False)
-        stream = (json.loads(result.stdout or "{}").get("streams") or [{}])[0]
+        return (json.loads(result.stdout or "{}").get("streams") or [{}])[0]
     except Exception:
-        stream = {}
+        return {}
+
+
+def source_color_matrix(path: str) -> str:
+    """The input matrix to convert from when scaling this file."""
+    stream = _source_color(path)
     return color_matrix_for(stream.get("color_space"), int(stream.get("height") or 0))
+
+
+def source_hdr_transfer(path: str) -> Optional[str]:
+    """The HDR transfer this file needs tone-mapping from, or None for SDR."""
+    stream = _source_color(path)
+    return hdr_transfer_for(stream.get("color_transfer"), stream.get("color_primaries"))
 
 
 def get_video_info(video_path: str) -> dict:

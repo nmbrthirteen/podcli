@@ -69,7 +69,10 @@ import sys
 
 def _scale(width: int, height: int, source_path: str, options: str = "") -> str:
     """The reframe scaler, converting from the matrix the source was encoded with."""
-    return scale_filter(width, height, media_probe.source_color_matrix(source_path), options)
+    return scale_filter(
+        width, height, media_probe.source_color_matrix(source_path), options,
+        hdr_transfer=media_probe.source_hdr_transfer(source_path),
+    )
 
 
 def _manual_crop_steps(keyframes: list, crop_w: int, width: int) -> list[tuple[float, int]]:
