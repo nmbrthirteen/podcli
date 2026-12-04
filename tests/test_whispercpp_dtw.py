@@ -102,6 +102,8 @@ class DtwSegmentEdgeTests(unittest.TestCase):
         ]
         words, _ = _assemble_words(transcription)
         self.assertEqual(words[1]["start"], 0.5)
+        # Its late t_dtw does not stretch it either.
+        self.assertEqual(words[1]["end"], 0.8)
         self.assertEqual(words[2]["start"], 1.6)
 
     def test_zero_width_offsets_keep_the_dtw_start(self):

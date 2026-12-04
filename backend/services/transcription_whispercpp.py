@@ -157,22 +157,21 @@ def _dtw_timed_words(words: list[dict]) -> Optional[list[dict]]:
     def onset(seconds: float) -> float:
         return max(0.0, seconds - _DTW_LAG_SECONDS)
 
-    def word_onset(w: dict) -> float:
+    def dtw_fits(w: dict) -> bool:
         # DTW can run a segment's last words past the segment's own end. The
-        # offset start stands in when the offsets give the word real width;
-        # zero-width offsets mean whisper squeezed them there instead.
-        start = onset(w["dtw_start"])
+        # offsets stand in when they give the word real width; zero-width
+        # offsets mean whisper squeezed them there instead.
         segment_end = w.get("segment_end")
-        if segment_end is not None and start >= segment_end and w["end"] > w["start"]:
-            return w["start"]
-        return start
+        late = segment_end is not None and onset(w["dtw_start"]) >= segment_end
+        return not (late and w["end"] > w["start"])
 
-    starts = [word_onset(w) for w in words]
+    use_dtw = [dtw_fits(w) for w in words]
+    starts = [onset(w["dtw_start"]) if ok else w["start"] for w, ok in zip(words, use_dtw)]
     out: list[dict] = []
     prev_start = 0.0
     for i, w in enumerate(words):
         start = max(starts[i], prev_start)
-        last_token = onset(w["dtw_last"]) if w.get("dtw_last") is not None else start
+        last_token = onset(w["dtw_last"]) if use_dtw[i] and w.get("dtw_last") is not None else start
         spoken = max(
             w["end"] - w["start"],
             last_token - start + _MIN_WORD_SECONDS,
