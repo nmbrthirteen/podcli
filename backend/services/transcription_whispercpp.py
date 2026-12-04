@@ -5,6 +5,7 @@ merge on that boundary and strip word text. The strip must match the rest of the
 pipeline exactly: apply_corrections() and caption spacing key on stripped text.
 """
 
+import bisect
 import json
 import os
 import re
@@ -26,6 +27,11 @@ _MIN_WORD_SECONDS = 0.08
 # t_dtw trails the audio: on a talk with 122 words after a pause, DTW starts
 # came a median 0.13 s (p25 0.09 s) after the voiced onset.
 _DTW_LAG_SECONDS = 0.1
+
+# How far a word edge at a pause may sit from where the voice starts or stops.
+# The bridge keeps pauses as short as "LA. Actually" apart.
+_ONSET_REACH = 0.4
+_ONSET_BRIDGE = 0.15
 
 # whisper.cpp's WHISPER_AHEADS_* presets. The alignment heads are per-architecture:
 # passing a preset whose layer/head indices exceed the loaded model's dimensions
@@ -311,6 +317,33 @@ def _snap_words_to_voiced(words: list[dict], wav_path: str) -> list[dict]:
     return out
 
 
+def _align_pauses_to_voice(words: list[dict], intervals: list) -> list[dict]:
+    """Move word edges at a pause to where the voice starts and stops.
+
+    DTW can start a word up to ~0.4 s after the speaker does, and end one
+    before the voice trails off. A clip cut there clips the word's first or
+    last sound.
+    """
+    onsets = [iv[0] for iv in intervals]
+
+    def interval_at(t: float):
+        j = bisect.bisect_right(onsets, t) - 1
+        return intervals[j] if j >= 0 and t <= intervals[j][1] else None
+
+    out = [dict(w) for w in words]
+    for i, w in enumerate(out):
+        prev_end = out[i - 1]["end"] if i else 0.0
+        voiced = interval_at(w["start"])
+        if voiced and prev_end <= voiced[0] < w["start"] and w["start"] - voiced[0] <= _ONSET_REACH:
+            w["start"] = round(voiced[0], 3)
+    for i, w in enumerate(out):
+        next_start = out[i + 1]["start"] if i + 1 < len(out) else float("inf")
+        voiced = interval_at(w["end"])
+        if voiced and w["end"] < voiced[1] <= next_start and voiced[1] - w["end"] <= _ONSET_REACH:
+            w["end"] = round(voiced[1], 3)
+    return out
+
+
 def transcribe_file(
     file_path: str,
     model_path: str,
@@ -370,6 +403,7 @@ def transcribe_file(
 
         if os.environ.get("PODCLI_WHISPERCPP_NO_SNAP", "").strip().lower() not in ("1", "true", "yes", "on"):
             words = _snap_words_to_voiced(words, wav)
+            words = _align_pauses_to_voice(words, _voiced_intervals(wav, bridge=_ONSET_BRIDGE))
 
         return {
             "transcript": " ".join(s["text"] for s in segments).strip(),

@@ -11,7 +11,7 @@ BACKEND_ROOT = os.path.join(ROOT, "backend")
 if BACKEND_ROOT not in sys.path:
     sys.path.insert(0, BACKEND_ROOT)
 
-from services.transcription_whispercpp import _assemble_words, _tokens_to_words
+from services.transcription_whispercpp import _align_pauses_to_voice, _assemble_words, _tokens_to_words
 
 FIXTURE = os.path.join(ROOT, "tests", "fixtures", "whispercpp_dtw_nativity.json")
 
@@ -122,6 +122,32 @@ class DtwSegmentEdgeTests(unittest.TestCase):
         ]}]
         words, _ = _assemble_words(transcription)
         self.assertAlmostEqual(words[0]["end"], 0.4, places=3)
+
+
+class AlignPausesToVoiceTests(unittest.TestCase):
+    def _w(self, text, start, end):
+        return {"word": text, "start": start, "end": end, "speaker": None}
+
+    def test_late_start_after_a_pause_moves_to_the_voice_onset(self):
+        # "LA." then a pause; DTW starts "Actually" 0.35 s after the voice.
+        words = [self._w("LA.", 406.04, 406.48), self._w("Actually,", 407.10, 407.22)]
+        out = _align_pauses_to_voice(words, [[404.46, 406.48], [406.75, 408.45]])
+        self.assertEqual(out[1]["start"], 406.75)
+
+    def test_early_end_before_a_pause_moves_to_the_voice_stop(self):
+        words = [self._w("talent.", 184.10, 184.25), self._w("And", 185.43, 185.6)]
+        out = _align_pauses_to_voice(words, [[181.82, 184.44], [185.43, 188.54]])
+        self.assertEqual(out[0]["end"], 184.44)
+
+    def test_edges_inside_running_speech_stay(self):
+        words = [self._w("we", 10.0, 10.2), self._w("went", 10.2, 10.5)]
+        out = _align_pauses_to_voice(words, [[9.0, 12.0]])
+        self.assertEqual(out, words)
+
+    def test_a_far_onset_is_left_alone(self):
+        words = [self._w("so", 1.0, 1.2), self._w("then", 3.0, 3.3)]
+        out = _align_pauses_to_voice(words, [[0.9, 1.2], [2.4, 3.5]])
+        self.assertEqual(out[1]["start"], 3.0)
 
 
 class NonSpeechTagTests(unittest.TestCase):
