@@ -1069,6 +1069,194 @@ def _render_with_remotion(
             log_warn("clip", "could not remove words file", error=exc)
 
 
+def plan_play_ranges(
+    *,
+    start_second: float,
+    end_second: float,
+    keep_segments: Optional[list[dict]],
+    hook: Optional[dict],
+    trim_opening: Optional[bool],
+    transcript_words: Optional[list[dict]],
+    source_duration: float,
+    format: str = "vertical",
+    clean_fillers: Optional[bool] = None,
+) -> list[dict]:
+    """The source ranges generate_clip plays for these inputs, in playback order.
+
+    Editor timelines rebuild a rendered clip from its recipe, and the recipe
+    keeps the requested ranges, which the sentence snap and tightening move.
+    """
+    spec = get_format(format)
+    end_second, keep_segments = _bound_range_to_source(start_second, end_second, keep_segments, source_duration)
+    hook = validate_hook(hook, start_second, end_second, keep_segments)
+    start_second, end_second, keep_segments, play_ranges, _, _ = _plan_body(
+        start_second=start_second,
+        end_second=end_second,
+        keep_segments=keep_segments,
+        hook=hook,
+        trim_opening=trim_opening,
+        transcript_words=transcript_words,
+        source_duration=source_duration,
+        dur_max=spec.dur_max,
+        tighten_body=spec.auto_tighten if clean_fillers is None else clean_fillers,
+    )
+    return [dict(r) for r in play_ranges] if play_ranges else [{"start": start_second, "end": end_second}]
+
+
+def _plan_body(
+    *,
+    start_second: float,
+    end_second: float,
+    keep_segments: Optional[list[dict]],
+    hook: Optional[dict],
+    trim_opening: Optional[bool],
+    transcript_words: Optional[list[dict]],
+    source_duration: float,
+    dur_max: float,
+    tighten_body: bool,
+) -> tuple[float, float, Optional[list[dict]], Optional[list[dict]], Optional[dict], float]:
+    """Snap, trim and tighten the requested body, then put the hook ahead of it.
+
+    Returns (start, end, keep_segments, play_ranges, hook, duration).
+    """
+    snap_start = trim_opening is not False
+    if trim_opening is None:
+        trim_opening = not (keep_segments and len(keep_segments) > 0)
+
+    llm_start_second, llm_end_second = start_second, end_second
+    orig_keep_segments = None
+    if keep_segments and len(keep_segments) > 0:
+        llm_start_second = keep_segments[0]["start"]
+        llm_end_second = keep_segments[-1]["end"]
+        orig_keep_segments = [dict(s) for s in keep_segments if s["end"] > s["start"]]
+        llm_total = max(0.01, sum(s["end"] - s["start"] for s in orig_keep_segments))
+    else:
+        llm_total = max(0.01, llm_end_second - llm_start_second)
+
+    # Multi-segment cutting: if keep_segments provided, use those ranges.
+    # Otherwise auto-detect silences/fillers and build tight segments.
+    if keep_segments and len(keep_segments) > 0:
+        # Validate segments from Claude
+        keep_segments = [s for s in keep_segments if s["end"] > s["start"]]
+        keep_segments.sort(key=lambda s: s["start"])
+
+        if snap_start and transcript_words:
+            snapped_start = _snap_to_sentence_start(
+                transcript_words,
+                keep_segments[0]["start"],
+                keep_segments[0]["end"],
+            )
+            if snapped_start < keep_segments[0]["end"] - 0.5:
+                keep_segments[0]["start"] = snapped_start
+
+        if trim_opening and transcript_words:
+            trimmed_start = _trim_weak_opening(
+                transcript_words,
+                keep_segments[0]["start"],
+                keep_segments[0]["end"],
+            )
+            if trimmed_start < keep_segments[0]["end"] - 0.5:
+                keep_segments[0]["start"] = trimmed_start
+
+        if transcript_words:
+            kept = sum(s["end"] - s["start"] for s in keep_segments)
+            snapped_end = _snap_to_sentence_end(
+                transcript_words,
+                keep_segments[-1]["start"],
+                keep_segments[-1]["end"],
+                max_end=keep_segments[-1]["end"] + max(0.0, dur_max - kept),
+            )
+            # The snap can also pull an end back out of the next word.
+            if snapped_end > keep_segments[-1]["start"] + 0.5:
+                keep_segments[-1]["end"] = snapped_end
+
+        end_second, keep_segments = _bound_range_to_source(
+            keep_segments[0]["start"], keep_segments[-1]["end"], keep_segments, source_duration
+        )
+        start_second = keep_segments[0]["start"]
+        end_second = keep_segments[-1]["end"]
+        snapped_segments = [dict(s) for s in keep_segments]
+
+        # If Claude returned a single segment, still auto-trim pauses within it.
+        # Multiple segments means Claude made deliberate editorial cuts. Trust those.
+        if len(keep_segments) == 1 and transcript_words and tighten_body:
+            auto_segments = _build_tight_segments(
+                transcript_words, start_second, end_second,
+            )
+            if len(auto_segments) > 1:
+                keep_segments = auto_segments
+
+        duration = sum(s["end"] - s["start"] for s in keep_segments)
+    else:
+        if snap_start and transcript_words:
+            start_second = _snap_to_sentence_start(transcript_words, start_second, end_second)
+
+        if trim_opening and transcript_words:
+            start_second = _trim_weak_opening(transcript_words, start_second, end_second)
+
+        if transcript_words:
+            end_second = _snap_to_sentence_end(
+                transcript_words, start_second, end_second,
+                max_end=start_second + dur_max,
+            )
+            end_second, _ = _bound_range_to_source(start_second, end_second, None, source_duration)
+        snapped_segments = [{"start": start_second, "end": end_second}]
+
+        # Auto-build tight segments: cut long pauses and isolated fillers
+        if transcript_words and tighten_body:
+            auto_segments = _build_tight_segments(
+                transcript_words, start_second, end_second,
+            )
+            if len(auto_segments) > 1:
+                keep_segments = auto_segments
+                duration = sum(s["end"] - s["start"] for s in keep_segments)
+            else:
+                keep_segments = None
+                duration = end_second - start_second
+        else:
+            keep_segments = None
+            duration = end_second - start_second
+
+    snapped_total = sum(s["end"] - s["start"] for s in snapped_segments)
+    if duration < 0.75 * llm_total and llm_total >= 8.0:
+        if snapped_total >= 0.75 * llm_total:
+            # Cutting the pauses took too much, often laughter after a
+            # punchline. Keep the pauses and the clean edges.
+            keep_segments = snapped_segments
+            start_second = keep_segments[0]["start"]
+            end_second = keep_segments[-1]["end"]
+            duration = snapped_total
+        else:
+            print(
+                f"  Boundary revert: post-trim duration {duration:.1f}s < "
+                f"75% of asked {llm_total:.1f}s - using original range",
+                file=sys.stderr,
+                flush=True,
+            )
+            if orig_keep_segments:
+                keep_segments = [dict(s) for s in orig_keep_segments]
+                keep_segments.sort(key=lambda s: s["start"])
+                start_second = keep_segments[0]["start"]
+                end_second = keep_segments[-1]["end"]
+                duration = sum(s["end"] - s["start"] for s in keep_segments)
+            elif (llm_end_second - llm_start_second) <= dur_max:
+                start_second = llm_start_second
+                end_second = llm_end_second
+                keep_segments = None
+                duration = end_second - start_second
+
+    # The body is final here. The hook is cut as given (widened only to whole
+    # words) and put ahead of it, so every later step reads play_ranges, in
+    # playback order, never re-sorted. None means one continuous range.
+    play_ranges = keep_segments if keep_segments and len(keep_segments) > 1 else None
+    if hook:
+        hook = snap_hook_to_words(hook, transcript_words)
+        body = keep_segments or [{"start": start_second, "end": end_second}]
+        play_ranges = order_with_hook(body, hook)
+        duration = sum(r["end"] - r["start"] for r in play_ranges)
+    return start_second, end_second, keep_segments, play_ranges, hook, duration
+
+
 def generate_clip(
     video_path: str,
     start_second: float,
@@ -1205,141 +1393,17 @@ def generate_clip(
             progress_callback=progress_callback,
         )
 
-    snap_start = trim_opening is not False
-    if trim_opening is None:
-        trim_opening = not (keep_segments and len(keep_segments) > 0)
-
-    llm_start_second, llm_end_second = start_second, end_second
-    orig_keep_segments = None
-    if keep_segments and len(keep_segments) > 0:
-        llm_start_second = keep_segments[0]["start"]
-        llm_end_second = keep_segments[-1]["end"]
-        orig_keep_segments = [dict(s) for s in keep_segments if s["end"] > s["start"]]
-        llm_total = max(0.01, sum(s["end"] - s["start"] for s in orig_keep_segments))
-    else:
-        llm_total = max(0.01, llm_end_second - llm_start_second)
-
-    # Multi-segment cutting: if keep_segments provided, use those ranges.
-    # Otherwise auto-detect silences/fillers and build tight segments.
-    if keep_segments and len(keep_segments) > 0:
-        # Validate segments from Claude
-        keep_segments = [s for s in keep_segments if s["end"] > s["start"]]
-        keep_segments.sort(key=lambda s: s["start"])
-
-        if snap_start and transcript_words:
-            snapped_start = _snap_to_sentence_start(
-                transcript_words,
-                keep_segments[0]["start"],
-                keep_segments[0]["end"],
-            )
-            if snapped_start < keep_segments[0]["end"] - 0.5:
-                keep_segments[0]["start"] = snapped_start
-
-        if trim_opening and transcript_words:
-            trimmed_start = _trim_weak_opening(
-                transcript_words,
-                keep_segments[0]["start"],
-                keep_segments[0]["end"],
-            )
-            if trimmed_start < keep_segments[0]["end"] - 0.5:
-                keep_segments[0]["start"] = trimmed_start
-
-        if transcript_words:
-            kept = sum(s["end"] - s["start"] for s in keep_segments)
-            snapped_end = _snap_to_sentence_end(
-                transcript_words,
-                keep_segments[-1]["start"],
-                keep_segments[-1]["end"],
-                max_end=keep_segments[-1]["end"] + max(0.0, spec.dur_max - kept),
-            )
-            # The snap can also pull an end back out of the next word.
-            if snapped_end > keep_segments[-1]["start"] + 0.5:
-                keep_segments[-1]["end"] = snapped_end
-
-        end_second, keep_segments = _bound_range_to_source(
-            keep_segments[0]["start"], keep_segments[-1]["end"], keep_segments, source_duration
-        )
-        start_second = keep_segments[0]["start"]
-        end_second = keep_segments[-1]["end"]
-        snapped_segments = [dict(s) for s in keep_segments]
-
-        # If Claude returned a single segment, still auto-trim pauses within it.
-        # Multiple segments means Claude made deliberate editorial cuts. Trust those.
-        if len(keep_segments) == 1 and transcript_words and tighten_body:
-            auto_segments = _build_tight_segments(
-                transcript_words, start_second, end_second,
-            )
-            if len(auto_segments) > 1:
-                keep_segments = auto_segments
-
-        duration = sum(s["end"] - s["start"] for s in keep_segments)
-    else:
-        if snap_start and transcript_words:
-            start_second = _snap_to_sentence_start(transcript_words, start_second, end_second)
-
-        if trim_opening and transcript_words:
-            start_second = _trim_weak_opening(transcript_words, start_second, end_second)
-
-        if transcript_words:
-            end_second = _snap_to_sentence_end(
-                transcript_words, start_second, end_second,
-                max_end=start_second + spec.dur_max,
-            )
-            end_second, _ = _bound_range_to_source(start_second, end_second, None, source_duration)
-        snapped_segments = [{"start": start_second, "end": end_second}]
-
-        # Auto-build tight segments: cut long pauses and isolated fillers
-        if transcript_words and tighten_body:
-            auto_segments = _build_tight_segments(
-                transcript_words, start_second, end_second,
-            )
-            if len(auto_segments) > 1:
-                keep_segments = auto_segments
-                duration = sum(s["end"] - s["start"] for s in keep_segments)
-            else:
-                keep_segments = None
-                duration = end_second - start_second
-        else:
-            keep_segments = None
-            duration = end_second - start_second
-
-    snapped_total = sum(s["end"] - s["start"] for s in snapped_segments)
-    if duration < 0.75 * llm_total and llm_total >= 8.0:
-        if snapped_total >= 0.75 * llm_total:
-            # Cutting the pauses took too much, often laughter after a
-            # punchline. Keep the pauses and the clean edges.
-            keep_segments = snapped_segments
-            start_second = keep_segments[0]["start"]
-            end_second = keep_segments[-1]["end"]
-            duration = snapped_total
-        else:
-            print(
-                f"  Boundary revert: post-trim duration {duration:.1f}s < "
-                f"75% of asked {llm_total:.1f}s - using original range",
-                file=sys.stderr,
-                flush=True,
-            )
-            if orig_keep_segments:
-                keep_segments = [dict(s) for s in orig_keep_segments]
-                keep_segments.sort(key=lambda s: s["start"])
-                start_second = keep_segments[0]["start"]
-                end_second = keep_segments[-1]["end"]
-                duration = sum(s["end"] - s["start"] for s in keep_segments)
-            elif (llm_end_second - llm_start_second) <= spec.dur_max:
-                start_second = llm_start_second
-                end_second = llm_end_second
-                keep_segments = None
-                duration = end_second - start_second
-
-    # The body is final here. The hook is cut as given (widened only to whole
-    # words) and put ahead of it, so every later step reads play_ranges, in
-    # playback order, never re-sorted. None means one continuous range.
-    play_ranges = keep_segments if keep_segments and len(keep_segments) > 1 else None
-    if hook:
-        hook = snap_hook_to_words(hook, transcript_words)
-        body = keep_segments or [{"start": start_second, "end": end_second}]
-        play_ranges = order_with_hook(body, hook)
-        duration = sum(r["end"] - r["start"] for r in play_ranges)
+    start_second, end_second, keep_segments, play_ranges, hook, duration = _plan_body(
+        start_second=start_second,
+        end_second=end_second,
+        keep_segments=keep_segments,
+        hook=hook,
+        trim_opening=trim_opening,
+        transcript_words=transcript_words,
+        source_duration=source_duration,
+        dur_max=spec.dur_max,
+        tighten_body=tighten_body,
+    )
 
     length_warning = None
     # A clip that asks for captions and renders without them used to be
@@ -1510,6 +1574,7 @@ def generate_clip(
                     if w["end"] > start_second and w["start"] < end_second
                 ]
 
+            clip_words, _ = split_non_speech(clip_words)
             words_in_range = len(clip_words)
 
             # Clean filler words
@@ -1652,6 +1717,9 @@ def generate_clip(
         # puts it in front of the clip.
         final_video_path = normalized_path
         intro_offset = 0.0
+        # Seconds each bookend overlaps the clip, as rendered. A failed
+        # crossfade falls back to a hard cut, so the requested fade can differ.
+        bookend_overlaps: dict = {}
         if intro_path and os.path.exists(intro_path):
             if progress_callback:
                 progress_callback(83, "Adding intro")
@@ -1663,8 +1731,10 @@ def generate_clip(
             scale_to_frame(intro_path, intro_scaled, cw, ch)
             with_intro_path = os.path.join(work_dir, "with_intro.mp4")
             clip_duration = _get_media_duration(final_video_path)
+            joined: dict = {}
             concat_outro(intro_scaled, final_video_path, with_intro_path,
-                         crossfade_duration=bookend_fade)
+                         crossfade_duration=bookend_fade, report=joined)
+            bookend_overlaps["intro"] = joined.get("overlap", 0.0)
             final_video_path = with_intro_path
             intro_offset = max(0.0, _get_media_duration(with_intro_path) - clip_duration)
 
@@ -1675,8 +1745,10 @@ def generate_clip(
 
             pre_outro_duration = _get_media_duration(final_video_path)
             with_outro_path = os.path.join(work_dir, "with_outro.mp4")
+            joined = {}
             concat_outro(final_video_path, outro_path, with_outro_path,
-                         crossfade_duration=bookend_fade)
+                         crossfade_duration=bookend_fade, report=joined)
+            bookend_overlaps["outro"] = joined.get("overlap", 0.0)
             final_video_path = with_outro_path
             outro_offset = max(0.0, _get_media_duration(with_outro_path) - pre_outro_duration)
 
@@ -1831,6 +1903,7 @@ def generate_clip(
             "title": title,
             "start_second": start_second,
             "end_second": end_second,
+            "play_ranges": [dict(r) for r in play_ranges] if play_ranges else [{"start": start_second, "end": end_second}],
             "caption_style": caption_style,
             "crop_strategy": crop_strategy,
             "crop_strategy_used": crop_report.get("strategy_used"),
@@ -1839,6 +1912,7 @@ def generate_clip(
         }
         if clean_output_path:
             out["clean_output_path"] = clean_output_path
+        out["bookend_overlaps"] = bookend_overlaps
         if hook:
             out["hook"] = hook
         warnings = [w for w in (caption_warning, length_warning, glyph_warning) if w]
