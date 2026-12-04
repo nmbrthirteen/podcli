@@ -135,6 +135,19 @@ class ColorMatrixTests(unittest.TestCase):
     def test_unprobeable_height_assumes_hd(self):
         self.assertEqual(media_probe.color_matrix_for(None, 0), "bt709")
 
+    def test_hlg_and_pq_are_hdr(self):
+        self.assertEqual(media_probe.hdr_transfer_for("arib-std-b67", "bt2020"), "arib-std-b67")
+        self.assertEqual(media_probe.hdr_transfer_for("smpte2084", "bt2020"), "smpte2084")
+
+    def test_bt2020_primaries_need_the_gamut_converted(self):
+        self.assertEqual(media_probe.hdr_transfer_for("bt2020-10", "bt2020"), "bt2020-10")
+        self.assertEqual(media_probe.hdr_transfer_for(None, "bt2020"), "bt2020-10")
+
+    def test_sdr_needs_no_tone_map(self):
+        self.assertIsNone(media_probe.hdr_transfer_for("bt709", "bt709"))
+        self.assertIsNone(media_probe.hdr_transfer_for("smpte170m", "smpte170m"))
+        self.assertIsNone(media_probe.hdr_transfer_for(None, None))
+
 
 class RunFfmpegWithFallbackTests(unittest.TestCase):
     def test_intermediate_encodes_use_the_near_lossless_flags(self):

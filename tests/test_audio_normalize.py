@@ -5,6 +5,7 @@ proc_run so no actual ffmpeg process is spawned.
 """
 
 import os
+import re
 import sys
 import unittest
 from unittest import mock
@@ -158,6 +159,32 @@ class NormalizeAudioTests(unittest.TestCase):
             joined = " ".join(mocked.call_args_list[1].args[0])
             self.assertIn(f"TP={an._LOUDNORM_TP}", joined)
             self.assertLess(an._LOUDNORM_TP, an.TRUE_PEAK_CEILING)
+
+    def test_loudnorm_targets_the_same_peak_as_main(self):
+        # Aimed at -2, two-pass dynamic mode still encoded to -0.2 dBTP, and
+        # the trim then left the clip at -15.3 LUFS where -1.5 gave -14.1.
+        self.assertEqual(an._LOUDNORM_TP, -1.5)
+
+    def test_trim_loop_holds_the_ceiling_after_an_overshooting_encode(self):
+        """Stub encode: the AAC pass lands 1.3 dB over what loudnorm aimed at."""
+        peaks = []
+
+        def run(cmd, **_kw):
+            if "ebur128=peak=true" in cmd:
+                af = encodes[-1][encodes[-1].index("-af") + 1]
+                match = re.search(r"volume=(-?\d+(?:\.\d+)?)dB", af)
+                peaks.append(an._LOUDNORM_TP + 1.3 + (float(match.group(1)) if match else 0.0))
+                return self._peak(peaks[-1])
+            if "-c:v" in cmd:
+                encodes.append(cmd)
+            return self._ok()
+
+        encodes = []
+        with mock.patch.object(an, "proc_run", side_effect=run):
+            an.normalize_audio("/in.mp4", "/out.mp4")
+        self.assertGreater(peaks[0], an.TRUE_PEAK_CEILING)
+        self.assertLessEqual(peaks[-1], an.TRUE_PEAK_CEILING)
+        self.assertLessEqual(len(encodes), an._MAX_TRIMS + 1)
 
     def test_encode_overshoot_is_trimmed_and_redone(self):
         with mock.patch.object(

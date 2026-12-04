@@ -1,5 +1,6 @@
 """Tests for backend.services.encoder flag helpers."""
 
+import json
 import os
 import sys
 import unittest
@@ -132,6 +133,108 @@ class ScaleFilterTests(unittest.TestCase):
             capture_output=True, text=True, timeout=60,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class HdrSourceTests(unittest.TestCase):
+    """An iPhone HLG clip: bt2020nc / arib-std-b67 / bt2020, 10-bit."""
+
+    def test_sdr_scale_is_exactly_what_it_was(self):
+        self.assertEqual(
+            encoder.scale_filter(1080, 1920, "bt601"),
+            "scale=1080:1920:flags=lanczos+full_chroma_int:in_color_matrix=bt601"
+            ":out_color_matrix=bt709:out_range=tv," + encoder.BT709_FRAMES,
+        )
+
+    def test_hdr_is_tone_mapped_before_the_scale(self):
+        for has_zscale, first in ((True, "zscale=tin=arib-std-b67:"), (False, "colorspace=")):
+            with mock.patch.object(encoder, "ffmpeg_has_filter", return_value=has_zscale):
+                vf = encoder.scale_filter(1080, 1920, "bt2020", hdr_transfer="arib-std-b67")
+            self.assertTrue(vf.startswith(first), vf)
+            # The tone map already hands the scale 709 frames.
+            self.assertIn("in_color_matrix=bt709", vf)
+            self.assertTrue(vf.endswith(encoder.BT709_FRAMES))
+
+    def test_zscale_chain_runs_where_ffmpeg_has_it(self):
+        import shutil
+        import subprocess
+        if not shutil.which("ffmpeg") or not encoder.ffmpeg_has_filter("zscale"):
+            self.skipTest("ffmpeg without zscale")
+        vf = encoder.scale_filter(360, 640, "bt2020", hdr_transfer="arib-std-b67")
+        result = subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", _HLG_SOURCE.format(d=0.2),
+             "-vf", vf, "-f", "null", "-"],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_an_hlg_clip_renders_as_bt709_sdr(self):
+        import shutil
+        import subprocess
+        import tempfile
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            self.skipTest("ffmpeg/ffprobe not installed")
+        from services import video_processor as vp
+
+        def render(src_args, out, path_for_probe):
+            with mock.patch.object(encoder, "ffmpeg_has_filter", return_value=False, create=True):
+                vf = "crop=202:360:219:0," + vp._scale(360, 640, path_for_probe)
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", *src_args, "-vf", vf,
+                 "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p", out],
+                check=True, capture_output=True, timeout=120,
+            )
+
+        def tags(path):
+            out = subprocess.run(
+                ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                 "stream=color_space,color_transfer,color_primaries", "-of", "json", path],
+                capture_output=True, text=True, check=True,
+            ).stdout
+            return json.loads(out)["streams"][0]
+
+        def picture(path):
+            out = subprocess.run(
+                ["ffmpeg", "-v", "error", "-i", path, "-vf",
+                 "signalstats,metadata=print:file=-", "-f", "null", "-"],
+                capture_output=True, text=True, check=True,
+            ).stdout
+            means = {}
+            for key in ("YAVG", "SATAVG"):
+                values = [float(line.split("=")[1]) for line in out.splitlines()
+                          if line.startswith(f"lavfi.signalstats.{key}=")]
+                means[key] = sum(values) / len(values)
+            return means
+
+        with tempfile.TemporaryDirectory() as td:
+            hlg = os.path.join(td, "hlg.mp4")
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", _HLG_SOURCE.format(d=1),
+                 "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p10le", hlg],
+                check=True, capture_output=True, timeout=120,
+            )
+            sdr = os.path.join(td, "sdr.mp4")
+            render(["-f", "lavfi", "-i", _SDR_SOURCE.format(d=1)], sdr, os.path.join(td, "none.mp4"))
+            out = os.path.join(td, "out.mp4")
+            render(["-i", hlg], out, hlg)
+
+            self.assertEqual(
+                tags(out),
+                {"color_space": "bt709", "color_transfer": "bt709", "color_primaries": "bt709"},
+            )
+            want, got = picture(sdr), picture(out)
+            # Before the tone map: luma 141.7 against 125.3, saturation 70 against 112.
+            self.assertAlmostEqual(got["YAVG"], want["YAVG"], delta=want["YAVG"] * 0.03)
+            self.assertAlmostEqual(got["SATAVG"], want["SATAVG"], delta=want["SATAVG"] * 0.05)
+
+
+# testsrc2 as SDR, and the same pixels carried into BT.2020 under an HLG tag:
+# the picture an SDR screen should show, and what an iPhone hands over.
+_SDR_SOURCE = "testsrc2=s=640x360:r=10:d={d}"
+_HLG_SOURCE = (
+    "testsrc2=s=640x360:r=10:d={d},format=yuv420p10,"
+    "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,"
+    "colorspace=all=bt2020:iall=bt709,setparams=color_trc=arib-std-b67"
+)
 
 
 class GetVideoEncodeFlagsTests(unittest.TestCase):

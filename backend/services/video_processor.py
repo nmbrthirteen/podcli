@@ -70,7 +70,10 @@ import sys
 
 def _scale(width: int, height: int, source_path: str, options: str = "") -> str:
     """The reframe scaler, converting from the matrix the source was encoded with."""
-    return scale_filter(width, height, media_probe.source_color_matrix(source_path), options)
+    return scale_filter(
+        width, height, media_probe.source_color_matrix(source_path), options,
+        hdr_transfer=media_probe.source_hdr_transfer(source_path),
+    )
 
 
 def _manual_crop_steps(keyframes: list, crop_w: int, width: int) -> list[tuple[float, int]]:
@@ -1377,7 +1380,10 @@ def _look_room_x(
             continue
         offset = _look_room_offset(face.get("yaw"), crop_w)
         samples.append((t, _limit_look_room(offset, face["cx"], center, crop_w)))
-    keys = _look_room_keyframes(samples, crop_w)
+    # follow_within_runs writes a cut as two keys 1ms apart.
+    jumps = tuple(t1 for (t0, x0), (t1, x1) in zip(camera_keys, camera_keys[1:])
+                  if t1 - t0 < 0.01 and x0 != x1)
+    keys = _look_room_keyframes(samples, crop_w, cuts=jumps)
     if keys:
         log_event("crop", "look-room",
                   changes=sum(1 for (_, a), (_, b) in zip(keys, keys[1:]) if a != b),
@@ -3342,13 +3348,17 @@ def concat_outro(
     output_path: str,
     crossfade_duration: float = 0.8,
     transition: str = "fadeblack",
+    report: Optional[dict] = None,
 ) -> str:
     """
     Append an outro video to the end of the main clip with a crossfade transition.
 
     Uses FFmpeg xfade filter for a smooth video crossfade and acrossfade for audio.
     Falls back to hard cut if xfade fails (older FFmpeg).
+    `report["overlap"]` gets the seconds the two clips actually overlap.
     """
+    if report is not None:
+        report["overlap"] = 0.0
     width, height = get_dimensions(input_path)
 
     main_duration = _get_media_duration_seconds(input_path, default=30.0)
@@ -3463,6 +3473,8 @@ def concat_outro(
                 if result.returncode == 0:
                     if os.path.exists(outro_scaled):
                         os.remove(outro_scaled)
+                    if report is not None:
+                        report["overlap"] = safe_crossfade
                     return output_path
             except Exception:
                 continue

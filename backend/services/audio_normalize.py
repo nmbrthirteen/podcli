@@ -14,11 +14,14 @@ from services.media_probe import ffmpeg_timeout, get_media_duration_seconds
 from utils.proc import run as proc_run
 
 
-# The delivered file's true peak never goes above this. loudnorm aims lower
-# because its limiter runs before the resample to 44.1k and the AAC encode,
-# and both overshoot: a clip aimed at -1.5 measured -0.3 dBTP once encoded.
+# The delivered file's true peak never goes above this. loudnorm's limiter
+# runs before the resample to 44.1k and the AAC encode, and both overshoot:
+# a clip aimed at -1.5 measured -0.3 dBTP once encoded. The trim loop below
+# owns the ceiling. Aiming loudnorm lower instead backfired: aimed at -2, a
+# clip still encoded to -0.2 dBTP, and after its trim it sat at -15.3 LUFS
+# where -1.5 had delivered -14.1.
 TRUE_PEAK_CEILING = -1.0
-_LOUDNORM_TP = -2.0
+_LOUDNORM_TP = -1.5
 # Trims land this far under the ceiling, so one retry is normally enough.
 _TRIM_MARGIN = 0.2
 _MAX_TRIMS = 2

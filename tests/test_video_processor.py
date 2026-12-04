@@ -52,6 +52,24 @@ class VideoProcessorTests(unittest.TestCase):
         self.assertGreaterEqual(run_ffmpeg.call_count, 2)
         self.assertEqual(run_ffmpeg.call_args_list[1].kwargs.get("label"), "outro_hardcut_soft_audio")
 
+    def test_concat_outro_reports_the_overlap_it_rendered(self):
+        def join(returncode):
+            report = {}
+            with mock.patch.object(vp, "get_dimensions", return_value=(1080, 1920)), \
+                 mock.patch.object(vp, "_get_media_duration_seconds", side_effect=[20.0, 5.0]), \
+                 mock.patch.object(vp, "_has_audio_stream", return_value=True), \
+                 mock.patch.object(vp, "get_video_encode_flags", return_value=vp.CPU_FLAGS), \
+                 mock.patch.object(vp.os.path, "exists", return_value=False), \
+                 mock.patch.object(vp, "_run_ffmpeg_with_fallback", side_effect=["/tmp/scaled.mp4", "/tmp/out.mp4"]), \
+                 mock.patch.object(vp, "proc_run", return_value=mock.Mock(returncode=returncode, stderr="")):
+                vp.concat_outro("/tmp/in.mp4", "/tmp/outro.mp4", "/tmp/out.mp4",
+                                crossfade_duration=0.5, report=report)
+            return report
+
+        self.assertEqual(join(0), {"overlap": 0.5})
+        # Both crossfades fail, so the join falls back to a hard cut.
+        self.assertEqual(join(1), {"overlap": 0.0})
+
     def test_soft_audio_fallback_removes_the_scaled_outro(self):
         out_dir = tempfile.mkdtemp()
         out = os.path.join(out_dir, "clip.mp4")
@@ -936,6 +954,36 @@ class LookRoomCropTests(unittest.TestCase):
                 capture_output=True, text=True, timeout=60,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class LookRoomAcrossCutsTests(unittest.TestCase):
+    """A two-up cut to the other speaker at 5.0s: +122px of look room before
+    it, -122px after. Smoothed over the whole clip, that was a 244px pan in
+    the 0.7s before the cut, on a shot that had not changed yet."""
+
+    WIDTH, CROP_W, CUT = 3840, 608, 5.0
+
+    def _offset_path(self):
+        left, right = 500, 2500
+        half = self.CROP_W / 2
+        detections = [
+            (i / 10, [_profile(left + half, 0.6)] if i / 10 < self.CUT
+             else [_profile(right + half, -0.6)])
+            for i in range(100)
+        ]
+        camera_keys = [(0.0, left), (self.CUT - 0.001, left), (self.CUT, right)]
+        base = f"if(lt(t\\,{self.CUT:.3f})\\,{left}\\,{right})"
+        expr = vp._look_room_x(base, camera_keys, detections, self.CROP_W, self.WIDTH)
+        return lambda t: _evaluate(expr, t) - (left if t < self.CUT else right)
+
+    def test_look_room_steps_with_the_cut(self):
+        offset = self._offset_path()
+        before = [offset(self.CUT - 0.7 + i * 0.05) for i in range(14)]
+        after = [offset(self.CUT + i * 0.05) for i in range(14)]
+        self.assertGreater(before[0], 100)
+        self.assertLess(after[0], -100)
+        self.assertEqual(set(before), {before[0]}, "look room moved before the cut")
+        self.assertEqual(set(after), {after[0]}, "look room was still moving after the cut")
 
 
 def vp_helpers_limit():
