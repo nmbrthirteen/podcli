@@ -94,6 +94,10 @@ class ClipGeneratorTests(unittest.TestCase):
             self.assertIn("--logo", argv, f"{style} lost the logo")
 
     def _render_words(self, **kwargs):
+        """The words one Remotion render was handed."""
+        return self._render_payload(**kwargs).get("words")
+
+    def _render_payload(self, **kwargs):
         """The words payload one Remotion render was handed.
 
         Read inside the call: the file is written next to the output and the
@@ -126,7 +130,12 @@ class ClipGeneratorTests(unittest.TestCase):
                     logo_path=logo_path,
                     **kwargs,
                 )
-        return seen.get("words")
+        return seen
+
+    def test_the_crop_cuts_reach_the_caption_pass(self):
+        payload = self._render_payload(caption_style="branded", shot_cuts=[3.5, 9.0])
+        self.assertEqual(payload["shotCuts"], [3.5, 9.0])
+        self.assertEqual(self._render_payload(caption_style="branded")["shotCuts"], [])
 
     def test_captions_off_still_draws_the_rest(self):
         """Captions off is not "draw nothing".
@@ -267,7 +276,9 @@ class ClipGeneratorTests(unittest.TestCase):
         self.assertEqual(first, (False, None))
         self.assertEqual(second, (False, None))
         self.assertIsNone(cg._remotion_available)
-        self.assertGreaterEqual(mock_run.call_count, 4)
+        # One render per clip: the second clip was not skipped.
+        renders = [c for c in mock_run.call_args_list if "render.mjs" in " ".join(map(str, c.args[0]))]
+        self.assertEqual(len(renders), 2)
 
     def test_remotion_timeout_does_not_disable_future_clips(self):
         real_exists = os.path.exists
@@ -300,7 +311,9 @@ class ClipGeneratorTests(unittest.TestCase):
         self.assertEqual(first, (False, None))
         self.assertEqual(second, (False, None))
         self.assertIsNone(cg._remotion_available)
-        self.assertGreaterEqual(mock_run.call_count, 4)
+        # One render per clip: the second clip was not skipped.
+        renders = [c for c in mock_run.call_args_list if "render.mjs" in " ".join(map(str, c.args[0]))]
+        self.assertEqual(len(renders), 2)
         self.assertTrue(mock_killpg.called, "a timed-out render must signal its process group")
         self.assertEqual(mock_killpg.call_args_list[0].args, (4242, cg.signal.SIGTERM))
 
@@ -1080,6 +1093,68 @@ class SidecarsAndCleanVariantTests(unittest.TestCase):
         main_duration = cg._get_media_duration(result["output_path"])
         clean_duration = cg._get_media_duration(clean_path)
         self.assertAlmostEqual(main_duration, clean_duration, delta=0.5)
+
+    def test_a_clip_with_no_caption_pass_still_gets_one_delivery_encode(self):
+        """The reframe is a near-lossless intermediate. With nothing drawn over
+        it, nothing re-encodes it, so it must not ship as it is."""
+        from services import clip_generator as cg
+
+        out_dir = os.path.join(self.tmpdir, "out_delivery")
+        with mock.patch.object(cg, "_encode_for_delivery", wraps=cg._encode_for_delivery) as deliver:
+            result = cg.generate_clip(
+                video_path=self.src,
+                start_second=0,
+                end_second=2.0,
+                caption_style="subtle",
+                crop_strategy="center",
+                title="delivery_test",
+                output_dir=out_dir,
+                captions=False,
+                clean_fillers=False,
+                write_clean_variant=True,
+            )
+        self.assertTrue(os.path.exists(result["output_path"]))
+        # Once, shared by the main file and the clean variant.
+        self.assertEqual(deliver.call_count, 1)
+        self.assertTrue(deliver.call_args.args[0].endswith("cropped.mp4"))
+
+    def test_the_resolve_overlay_source_ships_at_delivery_quality(self):
+        """_source.mp4 sits under the overlay in Resolve: it is delivered, so
+        it must not be the near-lossless intermediate (35.8 Mbps, Baseline)."""
+        from services import clip_generator as cg
+
+        def fake_remotion(video_path, output_path, **_kw):
+            shutil.copy2(video_path, output_path)
+            overlay = cg._kept_caption_overlay_path(output_path)
+            with open(overlay, "wb") as fh:
+                fh.write(b"overlay")
+            return True, overlay
+
+        words = [
+            {"word": "hello", "start": 0.2, "end": 0.6, "speaker": None},
+            {"word": "world", "start": 0.7, "end": 1.1, "speaker": None},
+        ]
+        with mock.patch.object(cg, "_render_with_remotion", side_effect=fake_remotion):
+            result = cg.generate_clip(
+                video_path=self.src,
+                start_second=0,
+                end_second=2.0,
+                caption_style="hormozi",
+                crop_strategy="center",
+                transcript_words=words,
+                title="overlay_source_test",
+                output_dir=os.path.join(self.tmpdir, "out_overlay"),
+                clean_fillers=False,
+                keep_caption_overlay=True,
+            )
+        source = result["cropped_source_path"]
+        self.assertTrue(source.endswith("_source.mp4"))
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=profile", "-of", "csv=p=0", source],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(probe.stdout.strip(), "High")
 
     def test_non_speech_tags_never_reach_the_subtitles(self):
         from services import clip_generator as cg

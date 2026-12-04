@@ -42,6 +42,12 @@ class CutSegmentTests(unittest.TestCase):
         self.assertIn("-i /in.mp4", joined)
         self.assertTrue(cmd[-1] == "/out.mp4")
 
+    def test_cut_is_a_near_lossless_intermediate(self):
+        from services.encoder import intermediate_x264_flags
+        with mock.patch.object(video_cut, "proc_run", return_value=_ok()) as mocked:
+            video_cut.cut_segment("/in.mp4", "/out.mp4", 1.0, 2.0)
+        self.assertIn(" ".join(intermediate_x264_flags()), " ".join(mocked.call_args.args[0]))
+
     def test_raises_on_failure(self):
         with mock.patch.object(video_cut, "proc_run", return_value=_fail()):
             with self.assertRaises(RuntimeError) as ctx:

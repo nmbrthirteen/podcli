@@ -54,6 +54,45 @@ class BuildCamExprTests(unittest.TestCase):
         self.assertNotIn("120+((360-120)", expr)
 
 
+def _cam_x(expr: str, t: float) -> float:
+    py = expr.replace("\\,", ",").replace("if(", "_if(")
+    return eval(py, {"_if": lambda c, a, b: a if c else b,
+                     "between": lambda v, lo, hi: lo <= v <= hi, "t": t})
+
+
+class CamExprCutTimesTests(unittest.TestCase):
+    """Shot boundaries for the captions, at the time the picture changes."""
+
+    def _first_frame_at(self, keyframes, is_split, x1, after):
+        expr = mf.build_cam_expr(keyframes, duration=10.0, is_split=is_split)
+        t = after
+        while abs(_cam_x(expr, t) - x1) > 1e-6:
+            t = round(t + 0.001, 3)
+        return t
+
+    def test_a_cut_reports_where_the_new_framing_shows(self):
+        keyframes = [(0.0, 100), (3.0, 100), (3.3, 1000)]
+        self.assertEqual(mf.cam_expr_cut_times(keyframes, 607 / 4, is_split=False), [3.0])
+        self.assertAlmostEqual(
+            self._first_frame_at(keyframes, False, 1000, 3.0), 3.0, delta=0.002,
+        )
+
+    def test_a_quick_reframe_reports_where_it_lands(self):
+        keyframes = [(0.0, 100), (2.0, 100), (3.0, 250)]
+        self.assertEqual(mf.cam_expr_cut_times(keyframes, 100, is_split=False), [2.18])
+        self.assertAlmostEqual(
+            self._first_frame_at(keyframes, False, 250, 2.0), 2.18, delta=0.002,
+        )
+
+    def test_a_split_layout_jump_is_a_cut(self):
+        keyframes = [(0.0, 120), (0.2, 360), (1.0, 360)]
+        self.assertEqual(mf.cam_expr_cut_times(keyframes, 100, is_split=True), [0.0])
+
+    def test_a_slow_pan_and_a_small_move_are_not_cuts(self):
+        self.assertEqual(mf.cam_expr_cut_times([(0.0, 100), (3.0, 160)], 50, False), [])
+        self.assertEqual(mf.cam_expr_cut_times([(0.0, 100), (0.2, 200)], 607 / 4, False), [])
+
+
 class MotionWindowsFromKeyframesTests(unittest.TestCase):
     def test_no_keyframes_returns_empty(self):
         self.assertEqual(mf.motion_windows_from_keyframes([]), [])
@@ -179,6 +218,50 @@ class SimplifyKeyframesTests(unittest.TestCase):
             mf.simplify_keyframes([(0, 0), (5, 510), (10, 1000)], tolerance=50),
             [(0, 0), (10, 1000)],
         )
+
+
+def _eval_expr(expr: str, t: float) -> float:
+    """Evaluate the subset of ffmpeg's expression language these builders emit."""
+    py = expr.replace("\\,", ",").replace("if(", "_if(")
+    return eval(py, {
+        "_if": lambda c, a, b: a if c else b,
+        "lt": lambda a, b: a < b,
+        "between": lambda x, a, b: a <= x <= b,
+        "clip": lambda v, lo, hi: min(max(v, lo), hi),
+        "t": t,
+    })
+
+
+class BuildOffsetExprTests(unittest.TestCase):
+    def test_no_keys_no_expression(self):
+        self.assertIsNone(mf.build_offset_expr([]))
+
+    def test_a_flat_path_is_a_constant(self):
+        self.assertEqual(mf.build_offset_expr([(0.0, -81)]), "-81")
+
+    def test_holds_then_eases_then_holds(self):
+        expr = mf.build_offset_expr([(0.0, 0), (2.0, 0), (2.6, -80)])
+        self.assertEqual(_eval_expr(expr, 0.0), 0)
+        self.assertEqual(_eval_expr(expr, 1.99), 0)
+        self.assertAlmostEqual(_eval_expr(expr, 2.3), -40, places=6)
+        self.assertEqual(_eval_expr(expr, 2.6), -80)
+        self.assertEqual(_eval_expr(expr, 30.0), -80)
+        # Eased: slower near the ends than in the middle.
+        self.assertGreater(_eval_expr(expr, 2.06), -8)
+
+    def test_time_shift_moves_the_path_for_a_part_rendered_from_a_seek(self):
+        expr = mf.build_offset_expr([(0.0, 0), (5.0, 0), (5.6, -80)], time_shift=4.0)
+        self.assertEqual(_eval_expr(expr, 0.9), 0)
+        self.assertEqual(_eval_expr(expr, 1.6), -80)
+
+    def test_with_offset_clamps_the_window_to_the_frame(self):
+        self.assertEqual(mf.with_offset("277", None, 555), "277")
+        expr = mf.with_offset("20", "-81", 555)
+        self.assertEqual(_eval_expr(expr, 0.0), 0)
+        expr = mf.with_offset("540", "81", 555)
+        self.assertEqual(_eval_expr(expr, 0.0), 555)
+        expr = mf.with_offset("277", "-81", 555)
+        self.assertEqual(_eval_expr(expr, 0.0), 196)
 
 
 class ReExportTests(unittest.TestCase):

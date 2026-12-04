@@ -17,8 +17,10 @@ import tempfile
 import os
 import functools
 import sys
+from pathlib import Path
 
 from config.paths import paths
+from services import hdr_lut
 
 
 @functools.lru_cache(maxsize=1)
@@ -97,6 +99,108 @@ def _test_encoder(encoder: str) -> bool:
                 pass
 
 
+# Every reframed frame says BT.709 in all three places. Left unsaid, each file
+# inherited whatever the source carried, and an SD source tagged smpte170m
+# came out as 601 primaries over a 709 transfer: players then guess, and phones
+# and desktops guess differently. The tags go on the frames rather than on the
+# encoder because ffmpeg 7 encoders copy them from the first frame and ignore
+# -color_primaries and friends.
+BT709_FRAMES = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
+
+# The delivery ceiling for a 1080x1920 H.264 High short. Shorts, Reels and
+# TikTok re-encode everything they get, so headroom above ~12 Mbps buys
+# nothing, while a CRF with no cap spikes on grain and confetti.
+DELIVERY_MAXRATE = "12M"
+DELIVERY_BUFSIZE = "24M"
+
+# Every intermediate is re-encoded at least once more, so it is kept close
+# to lossless: each generation at a delivery quality softens the picture a
+# little more, and three of them were visibly soft.
+INTERMEDIATE_CRF = "10"
+
+
+@functools.lru_cache(maxsize=None)
+def ffmpeg_has_filter(name: str) -> bool:
+    """Whether the ffmpeg on PATH was built with this filter."""
+    try:
+        result = proc_run(["ffmpeg", "-hide_banner", "-filters"], timeout=15, check=False)
+    except (ProcError, FileNotFoundError, OSError):
+        return False
+    return any(line.split()[1:2] == [name] for line in (result.stdout or "").splitlines())
+
+
+def hdr_to_sdr_filter(transfer: str, source_range: str = "tv") -> str:
+    """Tone-map BT.2020 frames (HLG, PQ or SDR) to BT.709 SDR.
+
+    zscale needs libzimg, which the bundled ffmpeg is built without. There
+    HLG and PQ go through a 3D LUT from hdr_lut instead: colorspace reads
+    every transfer through the SDR BT.2020 curve, so it cannot decode them.
+    An SDR BT.2020 source only needs its gamut converted, which colorspace
+    does natively.
+
+    transfer: arib-std-b67, smpte2084 or bt2020-10, from source_hdr_transfer.
+    source_range: tv or pc, from source_color_range.
+    """
+    if ffmpeg_has_filter("zscale"):
+        return (
+            f"zscale=tin={transfer}:min=bt2020nc:pin=bt2020:t=linear:npl=100,"
+            "format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,"
+            "zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
+        )
+    if hdr_lut.supports(transfer):
+        cube = Path(hdr_lut.cube_path(transfer, paths["cache"])).as_posix()
+        return (
+            f"scale=in_color_matrix=bt2020:in_range={source_range},format=gbrp16le,"
+            f"lut3d=file={filter_path(cube)},"
+            "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"
+        )
+    return "colorspace=all=bt709:iall=bt2020"
+
+
+def filter_path(path: str) -> str:
+    """A file path escaped for an option value inside an ffmpeg filter graph.
+
+    Two parsers read it: the graph splits on , ; [ ] and the filter splits its
+    options on :, and each strips one level of backslashes. A Windows drive
+    letter's colon is the case that breaks unescaped.
+    """
+    option = path.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
+    return "".join(f"\\{ch}" if ch in "\\'[],;" else ch for ch in option)
+
+
+def scale_filter(
+    width: int,
+    height: int,
+    in_matrix: str = "auto",
+    options: str = "",
+    hdr_transfer: str | None = None,
+    source_range: str = "tv",
+) -> str:
+    """The scale every reframe uses: lanczos, converted to 709 and tagged so.
+
+    A 9:16 crop of a 720p source is upscaled ~2.7x, where bicubic, ffmpeg's
+    default, visibly smears edges. full_chroma_int keeps the chroma planes
+    from going soft on top of that, at no measurable cost. accurate_rnd is
+    left off: it took the Nativity reframe's scale from 1.1s to 2.8s.
+
+    options: further scale options, e.g. force_original_aspect_ratio=decrease.
+    hdr_transfer: set for an HDR or BT.2020 source. The scale alone converts
+    only the matrix, so an iPhone HLG clip came out with 2020 primaries and
+    the HLG curve under 709 tags: desaturated, with the wrong gamma.
+    source_range: the source's tv or pc range, read by the tone map.
+    """
+    tone_map = ""
+    if hdr_transfer:
+        tone_map = hdr_to_sdr_filter(hdr_transfer, source_range) + ","
+        in_matrix = "bt709"
+    return (
+        f"{tone_map}scale={width}:{height}:flags=lanczos+full_chroma_int"
+        f"{':' + options if options else ''}"
+        f":in_color_matrix={in_matrix}:out_color_matrix=bt709:out_range=tv,"
+        f"{BT709_FRAMES}"
+    )
+
+
 def _get_encoder_flags(encoder: str) -> list[str]:
     """
     Get optimal FFmpeg flags for a given encoder.
@@ -112,7 +216,8 @@ def _get_encoder_flags(encoder: str) -> list[str]:
     flags = {
         "h264_videotoolbox": [
             "-c:v", "h264_videotoolbox",
-            "-b:v", "6M",              # 6 Mbps, plenty for 1080x1920 vertical
+            "-b:v", "10M",
+            "-maxrate", DELIVERY_MAXRATE, "-bufsize", DELIVERY_BUFSIZE,
             "-profile:v", "high",
             "-pix_fmt", "yuv420p",
             "-allow_sw", "1",          # Allow software fallback
@@ -121,6 +226,7 @@ def _get_encoder_flags(encoder: str) -> list[str]:
             "-c:v", "h264_nvenc",
             "-preset", "p6",           # Slower = higher quality
             "-cq", "18",               # High quality
+            "-maxrate", DELIVERY_MAXRATE, "-bufsize", DELIVERY_BUFSIZE,
             "-profile:v", "high",
             "-pix_fmt", "yuv420p",
         ],
@@ -139,11 +245,31 @@ def _get_encoder_flags(encoder: str) -> list[str]:
             "-c:v", "libx264",
             "-crf", "18",              # Near-lossless quality
             "-preset", "slow",         # Better compression at same quality
+            "-maxrate", DELIVERY_MAXRATE, "-bufsize", DELIVERY_BUFSIZE,
             "-profile:v", "high",
             "-pix_fmt", "yuv420p",
         ],
     }
     return flags.get(encoder, flags["libx264"])
+
+
+def intermediate_x264_flags() -> list[str]:
+    """Near-lossless libx264 for a file a later step re-encodes.
+
+    Software on every platform: on a 1080x1920 reframe, ultrafast at CRF 10
+    encodes as fast as VideoToolbox did at a fixed 6 Mbps and holds SSIM
+    0.996 against the unencoded crop, where VideoToolbox gave 0.994 at 6 Mbps
+    and 0.995 at -q:v 80. The files are large (~35 Mbps) and live only in the
+    clip's work dir.
+
+    """
+    return [
+        "-c:v", "libx264",
+        "-crf", INTERMEDIATE_CRF,
+        "-preset", "ultrafast",
+        "-profile:v", "high",
+        "-pix_fmt", "yuv420p",
+    ]
 
 
 def get_video_encode_flags() -> list[str]:
@@ -154,8 +280,7 @@ def get_video_encode_flags() -> list[str]:
     except Exception:
         # Absolute fallback: never let encoder detection break the pipeline
         print("Warning: encoder detection failed, using libx264", file=sys.stderr)
-        return ["-c:v", "libx264", "-crf", "18", "-preset", "slow",
-                "-profile:v", "high", "-pix_fmt", "yuv420p"]
+        return _get_encoder_flags("libx264")
 
 
 def _encoder_cache_path() -> str:
@@ -195,8 +320,7 @@ def get_encoder_info() -> dict:
         info = detect_encoders()
     except Exception:
         info = {"available": ["libx264"], "best": "libx264",
-                "best_flags": ["-c:v", "libx264", "-crf", "18", "-preset", "slow",
-                               "-profile:v", "high", "-pix_fmt", "yuv420p"],
+                "best_flags": _get_encoder_flags("libx264"),
                 "system": platform.system()}
 
     try:

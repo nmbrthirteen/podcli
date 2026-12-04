@@ -11,6 +11,7 @@ they inherit the mandatory timeout + structured logging.
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import os
@@ -18,7 +19,12 @@ from utils.log import warn as log_warn
 import sys
 from typing import Optional
 
-from services.encoder import get_video_encode_flags
+from services.encoder import (
+    DELIVERY_BUFSIZE,
+    DELIVERY_MAXRATE,
+    get_video_encode_flags,
+    intermediate_x264_flags,
+)
 from utils.proc import run as proc_run
 
 # Max time for a short probe. Encode timeouts scale with duration via
@@ -36,14 +42,15 @@ QUALITY_PRESETS = {
 
 
 def cpu_flags() -> list:
-    """libx264 flags for the current PODCLI_QUALITY. Read at call time so a
-    `process --quality` set after import is what actually encodes."""
+    """libx264 delivery flags for the current PODCLI_QUALITY. Read at call
+    time so a `process --quality` set after import is what actually encodes."""
     quality = os.environ.get("PODCLI_QUALITY", "high")
     qp = QUALITY_PRESETS.get(quality, QUALITY_PRESETS["high"])
     return [
         "-c:v", "libx264",
         "-crf", qp["crf"],
         "-preset", qp["preset"],
+        "-maxrate", DELIVERY_MAXRATE, "-bufsize", DELIVERY_BUFSIZE,
         "-profile:v", "high",
         "-pix_fmt", "yuv420p",
     ]
@@ -93,6 +100,7 @@ def run_ffmpeg_with_fallback(
     output_path: str,
     label: str = "encode",
     duration_s: float | None = None,
+    intermediate: bool = False,
 ) -> str:
     """Run an FFmpeg command with the best encoder; retry libx264 on failure.
 
@@ -101,9 +109,15 @@ def run_ffmpeg_with_fallback(
 
     If the preferred hardware encoder fails, the function automatically
     retries with libx264 before raising.
+
+    intermediate: a later step re-encodes this file, so encode it near
+    lossless instead of at delivery quality.
     """
-    enc_flags = get_video_encode_flags()
-    fallback_flags = cpu_flags()
+    if intermediate:
+        enc_flags = fallback_flags = intermediate_x264_flags()
+    else:
+        enc_flags = get_video_encode_flags()
+        fallback_flags = cpu_flags()
     cmd = cmd_parts_before_enc + enc_flags + cmd_parts_after_enc + [output_path]
     if duration_s is None:
         duration_s = _encode_duration(cmd_parts_before_enc)
@@ -127,6 +141,76 @@ def run_ffmpeg_with_fallback(
         )
 
     raise RuntimeError(f"FFmpeg {label} failed: {result.stderr[-500:]}")
+
+
+# ffprobe's color_space names mapped to the scale filter's in_color_matrix.
+_SCALE_MATRIX = {
+    "bt709": "bt709",
+    "smpte170m": "bt601",
+    "bt470bg": "bt601",
+    "fcc": "fcc",
+    "smpte240m": "smpte240m",
+    "bt2020nc": "bt2020",
+    "bt2020c": "bt2020",
+}
+
+
+def color_matrix_for(color_space: Optional[str], height: int) -> str:
+    """The YUV matrix a stream was encoded with, as the scale filter names it.
+
+    An untagged stream gets what players assume for its size: 601 below
+    720 lines, 709 from there up. The scaler's own default for untagged
+    input is 601 at any size, which would shift every untagged HD source.
+    """
+    matrix = _SCALE_MATRIX.get((color_space or "").lower())
+    if matrix:
+        return matrix
+    return "bt601" if 0 < height < 720 else "bt709"
+
+
+def hdr_transfer_for(transfer: Optional[str], primaries: Optional[str]) -> Optional[str]:
+    """The transfer to tone-map from, or None when the stream is BT.709-class SDR.
+
+    HLG and PQ are HDR. BT.2020 primaries under an SDR transfer still need
+    the gamut converted, so they count too, read through the 2020 curve.
+    """
+    trc = (transfer or "").lower()
+    if trc in ("arib-std-b67", "smpte2084"):
+        return trc
+    if (primaries or "").lower() == "bt2020":
+        return "bt2020-10"
+    return None
+
+
+@functools.lru_cache(maxsize=64)
+def _source_color(path: str) -> dict:
+    cmd = [
+        "ffprobe", "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=color_space,color_transfer,color_primaries,color_range,height",
+        "-of", "json", path,
+    ]
+    try:
+        result = proc_run(cmd, timeout=FFMPEG_TIMEOUT, check=False)
+        return (json.loads(result.stdout or "{}").get("streams") or [{}])[0]
+    except Exception:
+        return {}
+
+
+def source_color_matrix(path: str) -> str:
+    """The input matrix to convert from when scaling this file."""
+    stream = _source_color(path)
+    return color_matrix_for(stream.get("color_space"), int(stream.get("height") or 0))
+
+
+def source_color_range(path: str) -> str:
+    """pc for a full-range file, tv for limited range or untagged."""
+    return "pc" if (_source_color(path).get("color_range") or "").lower() in ("pc", "jpeg") else "tv"
+
+
+def source_hdr_transfer(path: str) -> Optional[str]:
+    """The HDR transfer this file needs tone-mapping from, or None for SDR."""
+    stream = _source_color(path)
+    return hdr_transfer_for(stream.get("color_transfer"), stream.get("color_primaries"))
 
 
 def get_video_info(video_path: str) -> dict:

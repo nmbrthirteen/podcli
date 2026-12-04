@@ -119,6 +119,64 @@ class GetDimensionsTests(unittest.TestCase):
                 media_probe.get_dimensions("/fake.mp4")
 
 
+class ColorMatrixTests(unittest.TestCase):
+    def test_tagged_streams_map_to_scale_names(self):
+        self.assertEqual(media_probe.color_matrix_for("smpte170m", 720), "bt601")
+        self.assertEqual(media_probe.color_matrix_for("bt470bg", 576), "bt601")
+        self.assertEqual(media_probe.color_matrix_for("bt709", 480), "bt709")
+        self.assertEqual(media_probe.color_matrix_for("bt2020nc", 2160), "bt2020")
+
+    def test_untagged_streams_follow_their_size(self):
+        self.assertEqual(media_probe.color_matrix_for(None, 480), "bt601")
+        self.assertEqual(media_probe.color_matrix_for("unknown", 576), "bt601")
+        self.assertEqual(media_probe.color_matrix_for("", 720), "bt709")
+        self.assertEqual(media_probe.color_matrix_for(None, 1080), "bt709")
+
+    def test_unprobeable_height_assumes_hd(self):
+        self.assertEqual(media_probe.color_matrix_for(None, 0), "bt709")
+
+    def test_hlg_and_pq_are_hdr(self):
+        self.assertEqual(media_probe.hdr_transfer_for("arib-std-b67", "bt2020"), "arib-std-b67")
+        self.assertEqual(media_probe.hdr_transfer_for("smpte2084", "bt2020"), "smpte2084")
+
+    def test_bt2020_primaries_need_the_gamut_converted(self):
+        self.assertEqual(media_probe.hdr_transfer_for("bt2020-10", "bt2020"), "bt2020-10")
+        self.assertEqual(media_probe.hdr_transfer_for(None, "bt2020"), "bt2020-10")
+
+    def test_color_range_reads_full_and_defaults_to_tv(self):
+        for tag, want in (("pc", "pc"), ("jpeg", "pc"), ("tv", "tv"), (None, "tv")):
+            with mock.patch.object(media_probe, "_source_color", return_value={"color_range": tag}):
+                self.assertEqual(media_probe.source_color_range("x.mp4"), want)
+
+    def test_sdr_needs_no_tone_map(self):
+        self.assertIsNone(media_probe.hdr_transfer_for("bt709", "bt709"))
+        self.assertIsNone(media_probe.hdr_transfer_for("smpte170m", "smpte170m"))
+        self.assertIsNone(media_probe.hdr_transfer_for(None, None))
+
+
+class RunFfmpegWithFallbackTests(unittest.TestCase):
+    def test_intermediate_encodes_use_the_near_lossless_flags(self):
+        from services import encoder
+        ok = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch.object(media_probe, "proc_run", return_value=ok) as run:
+            media_probe.run_ffmpeg_with_fallback(
+                ["ffmpeg", "-y", "-i", "in.mp4"], ["-an"], "out.mp4",
+                duration_s=1.0, intermediate=True,
+            )
+        cmd = run.call_args.args[0]
+        flags = encoder.intermediate_x264_flags()
+        self.assertEqual(cmd[4:4 + len(flags)], flags)
+
+    def test_delivery_encodes_use_the_detected_encoder(self):
+        ok = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch.object(media_probe, "proc_run", return_value=ok) as run, \
+                mock.patch.object(media_probe, "get_video_encode_flags", return_value=["-c:v", "x"]):
+            media_probe.run_ffmpeg_with_fallback(
+                ["ffmpeg", "-y", "-i", "in.mp4"], ["-an"], "out.mp4", duration_s=1.0,
+            )
+        self.assertEqual(run.call_args.args[0][4:6], ["-c:v", "x"])
+
+
 class VideoProcessorReExportsTests(unittest.TestCase):
     """Regression guard: video_processor must continue to expose the
     helpers under their original names so older imports and test mocks
@@ -146,6 +204,38 @@ class VideoProcessorReExportsTests(unittest.TestCase):
 
 
 class CpuFlagsAndTimeoutTests(unittest.TestCase):
+    def test_cpu_recovery_keeps_the_delivery_ceiling(self):
+        from services import encoder
+        old = os.environ.get("PODCLI_QUALITY")
+        try:
+            for quality in media_probe.QUALITY_PRESETS:
+                os.environ["PODCLI_QUALITY"] = quality
+                flags = media_probe.cpu_flags()
+                self.assertEqual(flags[flags.index("-maxrate") + 1], encoder.DELIVERY_MAXRATE)
+                self.assertEqual(flags[flags.index("-bufsize") + 1], encoder.DELIVERY_BUFSIZE)
+                self.assertEqual(
+                    flags[flags.index("-crf") + 1], media_probe.QUALITY_PRESETS[quality]["crf"],
+                )
+        finally:
+            if old is None:
+                os.environ.pop("PODCLI_QUALITY", None)
+            else:
+                os.environ["PODCLI_QUALITY"] = old
+
+    def test_a_failed_hw_delivery_encode_retries_under_the_ceiling(self):
+        from services import encoder
+        fail = mock.Mock(returncode=1, stdout="", stderr="hw broke")
+        ok = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch.object(media_probe, "proc_run", side_effect=[fail, ok]) as run, \
+                mock.patch.object(media_probe, "get_video_encode_flags",
+                                  return_value=["-c:v", "h264_videotoolbox"]):
+            media_probe.run_ffmpeg_with_fallback(
+                ["ffmpeg", "-y", "-i", "in.mp4"], ["-an"], "out.mp4", duration_s=1.0,
+            )
+        retry = run.call_args_list[1].args[0]
+        self.assertIn("libx264", retry)
+        self.assertEqual(retry[retry.index("-maxrate") + 1], encoder.DELIVERY_MAXRATE)
+
     def test_cpu_flags_follow_podcli_quality(self):
         old = os.environ.get("PODCLI_QUALITY")
         try:

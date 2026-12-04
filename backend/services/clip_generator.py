@@ -23,6 +23,7 @@ from config.paths import paths
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from services.caption_renderer import render_captions
+from services.encoder import DELIVERY_BUFSIZE, DELIVERY_MAXRATE
 from services.video_processor import (
     cut_segment,
     cut_multi_segment,
@@ -44,7 +45,12 @@ from services.opening_hook import (
 )
 from config.caption_styles import get_style
 from services.formats import get_format
-from services.media_probe import align_av_duration, ffmpeg_timeout, remotion_timeout
+from services.media_probe import (
+    align_av_duration,
+    ffmpeg_timeout,
+    remotion_timeout,
+    run_ffmpeg_with_fallback,
+)
 
 _FILLER_WORDS = frozenset([
     "um", "uh", "uhh", "uhm", "umm", "hmm", "hm", "mhm",
@@ -375,6 +381,7 @@ def _apply_local_transition_smoothing(
         "-i", input_path,
         "-vf", vf,
         "-c:v", "libx264", "-crf", "18", "-preset", "medium",
+        "-maxrate", DELIVERY_MAXRATE, "-bufsize", DELIVERY_BUFSIZE,
         "-pix_fmt", "yuv420p",
         "-c:a", "copy",
         "-movflags", "+faststart",
@@ -825,6 +832,20 @@ REMOTION_LOGO_INSET = 180
 REMOTION_LOGO_EDGE = 108
 
 
+def _encode_for_delivery(input_path: str, output_path: str) -> str:
+    """Re-encode a near-lossless reframe at delivery quality, audio untouched.
+
+    Only for a clip with no caption pass after the reframe: that pass is
+    otherwise the one delivery encode.
+    """
+    return run_ffmpeg_with_fallback(
+        cmd_parts_before_enc=["ffmpeg", "-y", "-i", input_path],
+        cmd_parts_after_enc=["-c:a", "copy", "-movflags", "+faststart"],
+        output_path=output_path,
+        label="deliver",
+    )
+
+
 def _kept_caption_overlay_path(output_path: str) -> str:
     base, _ = os.path.splitext(os.path.abspath(output_path))
     return f"{base}_captions.mov"
@@ -852,9 +873,13 @@ def _render_with_remotion(
     theme: Optional[dict] = None,
     captions: bool = True,
     duration: Optional[float] = None,
+    shot_cuts: Optional[list] = None,
 ) -> tuple[bool, Optional[str]]:
     """
     Render captions using Remotion. Returns (success, optional_prores_overlay_path).
+
+    shot_cuts: times, in clip seconds, where the crop jumps or the layout
+    switches. The captions hold one position between them.
     """
     global _remotion_available
     import subprocess
@@ -927,53 +952,28 @@ def _render_with_remotion(
             adjusted["speaker"] = w["speaker"]
         adjusted_words.append(adjusted)
 
-    # Extract face Y positions so captions can avoid overlapping faces
-    # Probe video dimensions
+    # Where the faces are over time, so each caption group can sit clear of
+    # the speaker's mouth. faceY, the average face centre, stays for the
+    # parts that only need one number, such as a card's speaker band.
+    face_samples: list[dict] = []
     face_y_norm = None  # normalized 0-1 (0=top, 1=bottom)
-    cap = None
     try:
-        probe_cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0",
-                     "-show_entries", "stream=height", "-of", "csv=p=0",
-                     os.path.abspath(video_path)]
-        vid_h = int(proc_run(probe_cmd, timeout=5, check=False).stdout.strip())
-
-        # Get face center Y from the cropped video's face detection
-        # Use a quick sample at the middle of the clip
-        try:
-            import cv2
-            sys.path.insert(0, os.path.join(project_root, "backend"))
-            from services.face_detector import create_detector, detect_faces
-            cap = cv2.VideoCapture(os.path.abspath(video_path))
-            if cap.isOpened():
-                vid_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-                vid_h_actual = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                dur = cap.get(cv2.CAP_PROP_FRAME_COUNT) / (cap.get(cv2.CAP_PROP_FPS) or 30)
-                detector = create_detector(vid_w, vid_h_actual)
-                if detector:
-                    # Sample 5 frames
-                    ys = []
-                    for t in [dur * f for f in [0.1, 0.3, 0.5, 0.7, 0.9]]:
-                        cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000)
-                        ret, frame = cap.read()
-                        if ret:
-                            faces = detect_faces(detector, frame, vid_w, vid_h_actual)
-                            for f in faces:
-                                ys.append(f["cy"] / vid_h_actual)
-                    if ys:
-                        face_y_norm = sum(ys) / len(ys)
-        except Exception as exc:
-            log_warn("clip", "face-position sampling failed, captions use default placement", error=exc)
-        finally:
-            if cap is not None:
-                cap.release()
+        sys.path.insert(0, os.path.join(project_root, "backend"))
+        from services.face_detector import sample_face_bands
+        with timed("render", "caption_faces"):
+            face_samples = sample_face_bands(os.path.abspath(video_path))
+        if face_samples:
+            face_y_norm = sum((b["top"] + b["bottom"]) / 2 for b in face_samples) / len(face_samples)
     except Exception as exc:
-        log_warn("clip", "video height probe failed, captions use default placement", error=exc)
+        log_warn("clip", "face-position sampling failed, captions use default placement", error=exc)
 
     words_file = output_path + ".words.json"
     try:
         payload = {
             "words": adjusted_words,
             "faceY": face_y_norm,  # normalized face center Y (0-1), null if unknown
+            "faces": face_samples,  # [{t, top, bottom, nose, lips, mouth}], fractions of the frame height
+            "shotCuts": shot_cuts or [],
         }
         with open(words_file, "w", encoding="utf-8") as f:
             json.dump(payload, f)
@@ -1633,6 +1633,7 @@ def generate_clip(
                         theme=theme,
                         captions=captions,
                         duration=duration,
+                        shot_cuts=crop_report.get("shot_cuts"),
                     )
 
                 if not remotion_ok and not captions:
@@ -1708,6 +1709,12 @@ def generate_clip(
         # Step 4: Normalize audio
         if progress_callback:
             progress_callback(70, f"Balancing audio levels (4/{total_steps})")
+
+        delivered_crop_path = None
+        if captioned_path == cropped_path:
+            delivered_crop_path = os.path.join(work_dir, "delivered.mp4")
+            _encode_for_delivery(cropped_path, delivered_crop_path)
+            captioned_path = delivered_crop_path
 
         normalized_path = os.path.join(work_dir, "normalized.mp4")
         normalize_audio(captioned_path, normalized_path)
@@ -1858,8 +1865,11 @@ def generate_clip(
         if os.path.exists(stale_clean_path):
             os.remove(stale_clean_path)
         if write_clean_variant and os.path.exists(cropped_path):
+            if delivered_crop_path is None:
+                delivered_crop_path = os.path.join(work_dir, "delivered.mp4")
+                _encode_for_delivery(cropped_path, delivered_crop_path)
             clean_normalized_path = os.path.join(work_dir, "clean_normalized.mp4")
-            normalize_audio(cropped_path, clean_normalized_path)
+            normalize_audio(delivered_crop_path, clean_normalized_path)
             clean_video_path = clean_normalized_path
 
             if intro_path and os.path.exists(intro_path):
@@ -1925,8 +1935,12 @@ def generate_clip(
             shutil.copy2(caption_overlay_path, persisted_overlay)
             out["caption_overlay_path"] = persisted_overlay
             if os.path.exists(cropped_path):
+                # cropped.mp4 is the near-lossless intermediate, ~35 Mbps.
                 persisted_source = f"{base}_source.mp4"
-                shutil.copy2(cropped_path, persisted_source)
+                if delivered_crop_path and os.path.exists(delivered_crop_path):
+                    shutil.copy2(delivered_crop_path, persisted_source)
+                else:
+                    _encode_for_delivery(cropped_path, persisted_source)
                 out["cropped_source_path"] = persisted_source
         return out
 

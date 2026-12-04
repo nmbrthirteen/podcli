@@ -111,9 +111,11 @@ async function main() {
   }
 
   const wordsData = JSON.parse(fs.readFileSync(opts.words, "utf-8"));
-  // Support both old format (array) and new format ({words, faceY})
+  // Support both old format (array) and new format ({words, faceY, faces, shotCuts})
   const words = Array.isArray(wordsData) ? wordsData : wordsData.words || [];
   const faceY = Array.isArray(wordsData) ? null : wordsData.faceY ?? null;
+  const faces = Array.isArray(wordsData) || !Array.isArray(wordsData.faces) ? null : wordsData.faces;
+  const shotCuts = Array.isArray(wordsData) || !Array.isArray(wordsData.shotCuts) ? [] : wordsData.shotCuts;
   const styleName = opts.style || "branded";
   const fps = parseInt(opts.fps || "30", 10);
 
@@ -309,6 +311,8 @@ async function main() {
     styleName,
     logoSrc,
     faceY,
+    faces,
+    shotCuts,
     nameCard,
     motion,
     durationInFrames,
@@ -387,6 +391,10 @@ async function main() {
       codec: "prores",
       proResProfile: "4444",
       pixelFormat: "yuva444p10le",
+      // The video under it is BT.709. An overlay in Remotion's default 601
+      // makes the composite convert every 12-bit 4:4:4 frame, which doubled
+      // its time.
+      colorSpace: "bt709",
       imageFormat: "png",
       outputLocation: captionOverlay,
       inputProps,
@@ -424,7 +432,12 @@ async function main() {
         "-i", path.resolve(opts.video),
         "-i", captionOverlay,
         "-filter_complex", "[0:v][1:v]overlay=0:0:shortest=1",
-        "-c:v", "libx264", "-crf", "18", "-preset", "fast", "-pix_fmt", "yuv420p",
+        // The one delivery encode: the reframe under it is near lossless.
+        // The cap keeps CRF from spiking past what Shorts, Reels and TikTok
+        // keep anyway. Colour tags come through on the frames from the crop.
+        "-c:v", "libx264", "-crf", "18", "-preset", "fast",
+        "-maxrate", "12M", "-bufsize", "24M",
+        "-profile:v", "high", "-pix_fmt", "yuv420p",
         "-map", "0:a", "-c:a", "copy",
         path.resolve(opts.output),
       ],

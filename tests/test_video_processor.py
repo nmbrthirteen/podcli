@@ -833,7 +833,7 @@ class VideoProcessorTests(unittest.TestCase):
         words = [{"word": "hi", "start": 0.0, "end": 0.4, "speaker": "SPEAKER_00"}]
         for requested in ("face", "speaker"):
             report, track_crop = self._crop(requested, words, track="tracked.mp4")
-            self.assertEqual(report, {"strategy_used": "speaker"})
+            self.assertEqual(report, {"strategy_used": "speaker", "shot_cuts": []})
             track_crop.assert_called_once()
 
     def test_speaker_labels_without_a_face_map_still_use_the_speaker_path(self):
@@ -865,10 +865,28 @@ class VideoProcessorTests(unittest.TestCase):
         track_crop.assert_not_called()
 
     def test_manual_request_with_keyframes_reports_manual(self):
-        keyframes = [{"time": 0.0, "x": 0.5}]
+        keyframes = [{"t": 0.0, "x_pct": 50}]
         with mock.patch.object(vp, "_manual_crop_x_expr", return_value="100"):
             report, _ = self._crop("manual", [], keyframes=keyframes)
         self.assertEqual(report["strategy_used"], "manual")
+
+    def test_manual_keyframes_report_their_jumps_as_shot_cuts(self):
+        # Crop 607 wide on 1920: 20% to 80% is a jump, 80% to 82% is a nudge.
+        keyframes = [{"t": 0.0, "x_pct": 20}, {"t": 4.0, "x_pct": 80}, {"t": 6.0, "x_pct": 82}]
+        with mock.patch.object(vp, "_manual_crop_x_expr", return_value="100"):
+            report, _ = self._crop("manual", [], keyframes=keyframes)
+        self.assertEqual(report["shot_cuts"], [4.0])
+
+    def test_track_cuts_reach_the_report(self):
+        def track(*args, cuts=None, **kwargs):
+            cuts.extend([5.0, 2.0])
+            return "tracked.mp4"
+
+        with mock.patch.object(vp, "get_dimensions", return_value=(1920, 1080)), \
+             mock.patch.object(vp, "_track_and_crop", side_effect=track):
+            report = {}
+            vp.crop_to_vertical("in.mp4", "out.mp4", strategy="face", report=report)
+        self.assertEqual(report, {"strategy_used": "face", "shot_cuts": [2.0, 5.0]})
 
     def test_manual_without_keyframes_reports_what_it_fell_back_to(self):
         report, _ = self._crop("manual", [], track="tracked.mp4")
@@ -884,6 +902,124 @@ class VideoProcessorTests(unittest.TestCase):
              mock.patch.object(vp, "_run_ffmpeg_with_fallback", return_value="ok.mp4"):
             result = vp.crop_to_vertical("in.mp4", "out.mp4", strategy="center")
         self.assertEqual(result, "ok.mp4")
+
+
+def _profile(cx, yaw, fw=140):
+    return {"cx": float(cx), "cy": 400.0, "fw": fw, "fh": fw * 2, "confidence": 0.9, "yaw": yaw}
+
+
+class LookRoomCropTests(unittest.TestCase):
+    """The Nativity case: a 960x720 stage shot, a 405-wide crop held at
+    x=277 while the speaker turns to his left (image left) for seconds."""
+
+    WIDTH, CROP_W = 960, 405
+
+    def test_no_landmarks_leaves_the_crop_exactly_as_it_was(self):
+        detections = [(i / 10, [{"cx": 430.0, "cy": 400.0, "fw": 140, "fh": 280}]) for i in range(80)]
+        self.assertEqual(vp._look_room_x("277", [(0.0, 277)], detections, self.CROP_W, self.WIDTH), "277")
+
+    def test_a_profile_opens_the_frame_in_front_of_the_face(self):
+        detections = (
+            [(i / 10, [_profile(530, -0.2)]) for i in range(30)]
+            + [(3 + i / 10, [_profile(430, -0.5)]) for i in range(70)]
+        )
+        expr = vp._look_room_x("277", [(0.0, 277)], detections, self.CROP_W, self.WIDTH)
+        self.assertIn("clip(", expr)
+        early = _evaluate(expr, 1.0)
+        late = _evaluate(expr, 8.0)
+        self.assertLess(late, early)
+        # The face sits right of centre once it turns, with the open side ahead.
+        face_in_crop = (430 - late) / self.CROP_W
+        self.assertGreater(face_in_crop, 0.5)
+        self.assertLess(face_in_crop, 0.5 + vp_helpers_limit())
+
+    def test_faces_outside_the_crop_are_not_followed(self):
+        detections = [(i / 10, [_profile(900, 0.6)]) for i in range(80)]
+        self.assertEqual(vp._look_room_x("100", [(0.0, 100)], detections, self.CROP_W, self.WIDTH), "100")
+
+    def test_ffmpeg_accepts_the_expression_in_both_crop_forms(self):
+        import shutil
+        import subprocess
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            self.skipTest("ffmpeg not on PATH")
+        detections = [(i / 10, [_profile(530, 0.0)]) for i in range(10)] + [
+            (1 + i / 10, [_profile(430, -0.5)]) for i in range(20)
+        ]
+        expr = vp._look_room_x("277", [(0.0, 277)], detections, self.CROP_W, self.WIDTH)
+        for crop in (f"crop=405:720:{expr}:0", f"crop=405:720:x='{expr}':y=0"):
+            result = subprocess.run(
+                [ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=960x720:d=3",
+                 "-vf", crop, "-f", "null", "-"],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class LookRoomAcrossCutsTests(unittest.TestCase):
+    """A two-up cut to the other speaker at 5.0s: +122px of look room before
+    it, -122px after. Smoothed over the whole clip, that was a 244px pan in
+    the 0.7s before the cut, on a shot that had not changed yet."""
+
+    WIDTH, CROP_W, CUT = 3840, 608, 5.0
+
+    def _offset_path(self):
+        left, right = 500, 2500
+        half = self.CROP_W / 2
+        detections = [
+            (i / 10, [_profile(left + half, 0.6)] if i / 10 < self.CUT
+             else [_profile(right + half, -0.6)])
+            for i in range(100)
+        ]
+        camera_keys = [(0.0, left), (self.CUT - 0.001, left), (self.CUT, right)]
+        base = f"if(lt(t\\,{self.CUT:.3f})\\,{left}\\,{right})"
+        expr = vp._look_room_x(base, camera_keys, detections, self.CROP_W, self.WIDTH)
+        return lambda t: _evaluate(expr, t) - (left if t < self.CUT else right)
+
+    def test_look_room_steps_with_the_cut(self):
+        offset = self._offset_path()
+        before = [offset(self.CUT - 0.7 + i * 0.05) for i in range(14)]
+        after = [offset(self.CUT + i * 0.05) for i in range(14)]
+        self.assertGreater(before[0], 100)
+        self.assertLess(after[0], -100)
+        self.assertEqual(set(before), {before[0]}, "look room moved before the cut")
+        self.assertEqual(set(after), {after[0]}, "look room was still moving after the cut")
+
+
+class LookRoomAcrossSamePositionCutsTests(unittest.TestCase):
+    """A cut between two shots the camera frames at the same x: the tracker
+    still writes it as two keys 1ms apart, and the look room must step there."""
+
+    WIDTH, CROP_W, CUT, X = 3840, 608, 5.0, 1500
+
+    def test_look_room_steps_at_a_cut_that_keeps_the_crop_x(self):
+        centre = self.X + self.CROP_W / 2
+        detections = [
+            (i / 10, [_profile(centre, 0.6 if i / 10 < self.CUT else -0.6)])
+            for i in range(100)
+        ]
+        camera_keys = [(0.0, self.X), (self.CUT - 0.001, self.X), (self.CUT, self.X)]
+        expr = vp._look_room_x(str(self.X), camera_keys, detections, self.CROP_W, self.WIDTH)
+        before = [_evaluate(expr, self.CUT - 0.7 + i * 0.05) for i in range(14)]
+        after = [_evaluate(expr, self.CUT + i * 0.05) for i in range(14)]
+        self.assertEqual(set(before), {before[0]}, "look room moved before the cut")
+        self.assertEqual(set(after), {after[0]}, "look room was still moving after the cut")
+        self.assertNotEqual(before[0], after[0])
+
+
+def vp_helpers_limit():
+    from services import face_track_helpers
+    return face_track_helpers.LOOK_ROOM_FACE_LIMIT
+
+
+def _evaluate(expr: str, t: float) -> float:
+    py = expr.replace("\\,", ",").replace("if(", "_if(")
+    return eval(py, {
+        "_if": lambda c, a, b: a if c else b,
+        "lt": lambda a, b: a < b,
+        "clip": lambda v, lo, hi: min(max(v, lo), hi),
+        "t": t,
+    })
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ import {
   brandCaptions, captionScale, captionZone, styleNamed, LOGO_CAPTION_GAP, LOGO_HEIGHT, LOGO_INSET, safeFor,
 } from "./types";
 import type { Word, CaptionStyle, CaptionPosition, LogoPosition } from "./types";
+import type { FaceBand } from "./placement";
 import { resolveTheme } from "./style/theme";
 import { withDefaultTextures } from "./style/textures";
 import type { ThemeInput } from "./style/theme";
@@ -31,6 +32,10 @@ export interface CaptionedClipProps {
   style: CaptionStyle;
   logoSrc?: string;
   faceY?: number | null;
+  /** Faces over time, for placing the captions clear of the mouth. */
+  faces?: FaceBand[] | null;
+  /** Clip seconds where the crop jumps or the layout switches. */
+  shotCuts?: number[];
   /** Face height as a fraction of the frame, when one was measured. */
   faceH?: number | null;
   captionPosition?: CaptionPosition;
@@ -63,6 +68,8 @@ export const CaptionedClip: React.FC<CaptionedClipProps> = ({
   style,
   logoSrc,
   faceY,
+  faces,
+  shotCuts,
   faceH,
   captionPosition = "auto",
   captionScale: captionSize = 1,
@@ -203,8 +210,8 @@ export const CaptionedClip: React.FC<CaptionedClipProps> = ({
       {theme && theme.captions === "pack" ? (
         <StyledCaptions theme={theme} words={words} style={captionStyle} />
       ) : voice.name === "branded" ? (
-        <BrandedCaptions words={words} style={captionStyle} faceY={faceY}
-          captionPosition={captionPosition} hasLogo={Boolean(logoSrc)}
+        <BrandedCaptions words={words} style={captionStyle} faceY={faceY} faces={faces}
+          shotCuts={shotCuts} captionPosition={captionPosition} hasLogo={Boolean(logoSrc)}
           logoPosition={logoPosition} singleLine={singleLine} />
       ) : (
         <CaptionComponent words={words} style={captionStyle} motion={captionMotion}
