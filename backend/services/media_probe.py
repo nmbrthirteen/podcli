@@ -20,6 +20,8 @@ import sys
 from typing import Optional
 
 from services.encoder import (
+    DELIVERY_BUFSIZE,
+    DELIVERY_MAXRATE,
     get_video_encode_flags,
     intermediate_x264_flags,
 )
@@ -40,14 +42,15 @@ QUALITY_PRESETS = {
 
 
 def cpu_flags() -> list:
-    """libx264 flags for the current PODCLI_QUALITY. Read at call time so a
-    `process --quality` set after import is what actually encodes."""
+    """libx264 delivery flags for the current PODCLI_QUALITY. Read at call
+    time so a `process --quality` set after import is what actually encodes."""
     quality = os.environ.get("PODCLI_QUALITY", "high")
     qp = QUALITY_PRESETS.get(quality, QUALITY_PRESETS["high"])
     return [
         "-c:v", "libx264",
         "-crf", qp["crf"],
         "-preset", qp["preset"],
+        "-maxrate", DELIVERY_MAXRATE, "-bufsize", DELIVERY_BUFSIZE,
         "-profile:v", "high",
         "-pix_fmt", "yuv420p",
     ]
@@ -183,7 +186,7 @@ def hdr_transfer_for(transfer: Optional[str], primaries: Optional[str]) -> Optio
 def _source_color(path: str) -> dict:
     cmd = [
         "ffprobe", "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "stream=color_space,color_transfer,color_primaries,height",
+        "-show_entries", "stream=color_space,color_transfer,color_primaries,color_range,height",
         "-of", "json", path,
     ]
     try:
@@ -197,6 +200,11 @@ def source_color_matrix(path: str) -> str:
     """The input matrix to convert from when scaling this file."""
     stream = _source_color(path)
     return color_matrix_for(stream.get("color_space"), int(stream.get("height") or 0))
+
+
+def source_color_range(path: str) -> str:
+    """pc for a full-range file, tv for limited range or untagged."""
+    return "pc" if (_source_color(path).get("color_range") or "").lower() in ("pc", "jpeg") else "tv"
 
 
 def source_hdr_transfer(path: str) -> Optional[str]:

@@ -73,10 +73,14 @@ class TruePeakTests(unittest.TestCase):
     def test_parses_the_summary_peak_not_a_running_value(self):
         self.assertEqual(an._parse_true_peak(_ebur128_summary(-0.3)), -0.3)
 
-    def test_unparseable_or_silent_is_none(self):
+    def test_unparseable_is_none(self):
         self.assertIsNone(an._parse_true_peak(""))
         self.assertIsNone(an._parse_true_peak("no summary"))
-        self.assertIsNone(an._parse_true_peak(_ebur128_summary(-1.0).replace("-1.0", "-inf")))
+
+    def test_silence_reads_as_minus_infinity(self):
+        silent = an._parse_true_peak(_ebur128_summary(-1.0).replace("-1.0", "-inf"))
+        self.assertEqual(silent, float("-inf"))
+        self.assertEqual(an.peak_trim_db(silent), 0.0)
 
     def test_trim_lands_under_the_ceiling(self):
         # The Creativity clip measured -0.3 dBTP after the encode.
@@ -84,10 +88,9 @@ class TruePeakTests(unittest.TestCase):
         self.assertLess(trim, 0)
         self.assertLessEqual(-0.3 + trim, an.TRUE_PEAK_CEILING)
 
-    def test_no_trim_at_or_under_the_ceiling_or_unknown(self):
+    def test_no_trim_at_or_under_the_ceiling(self):
         self.assertEqual(an.peak_trim_db(-1.0), 0.0)
         self.assertEqual(an.peak_trim_db(-3.2), 0.0)
-        self.assertEqual(an.peak_trim_db(None), 0.0)
 
 
 class NormalizeAudioTests(unittest.TestCase):
@@ -204,13 +207,49 @@ class NormalizeAudioTests(unittest.TestCase):
             # Picture is never re-encoded by the loudness step.
             self.assertIn("-c:v copy", redo)
 
-    def test_trims_stop_after_the_cap(self):
+    def _volumes(self, mocked) -> list:
+        """The volume= trim of every encode, 0.0 for an encode without one."""
+        trims = []
+        for call in mocked.call_args_list:
+            cmd = call.args[0]
+            if "-c:v" not in cmd:
+                continue
+            match = re.search(r"volume=(-?\d+(?:\.\d+)?)dB", cmd[cmd.index("-af") + 1])
+            trims.append(float(match.group(1)) if match else 0.0)
+        return trims
+
+    def test_trims_stop_after_the_cap_and_a_final_trim_holds_the_ceiling(self):
         effects = [self._ok(stderr="")]
         for _ in range(an._MAX_TRIMS + 1):
             effects += [self._ok(), self._peak(0.5)]
+        effects.append(self._ok())
         with mock.patch.object(an, "proc_run", side_effect=effects) as mocked:
             an.normalize_audio("/in.mp4", "/out.mp4")
-            self.assertEqual(mocked.call_count, 1 + 2 * (an._MAX_TRIMS + 1))
+        # One more encode than the measured attempts, and nothing measures it.
+        self.assertEqual(mocked.call_count, 1 + 2 * (an._MAX_TRIMS + 1) + 1)
+        trims = self._volumes(mocked)
+        self.assertEqual(len(trims), an._MAX_TRIMS + 2)
+        step = an.peak_trim_db(0.5)
+        # Gain is linear, so the last reading plus the extra margin lands under.
+        self.assertAlmostEqual(trims[-1] - trims[-2], step - an._FINAL_MARGIN, places=2)
+        self.assertLessEqual(0.5 + trims[-1] - trims[-2], an.TRUE_PEAK_CEILING - an._FINAL_MARGIN)
+
+    def test_a_failed_measurement_is_not_a_pass(self):
+        failed = mock.Mock(returncode=1, stdout="", stderr="decode error")
+        with mock.patch.object(
+            an, "proc_run",
+            side_effect=[self._ok(stderr=""), self._ok(), failed, self._ok()],
+        ) as mocked:
+            self.assertEqual(an.normalize_audio("/in.mp4", "/out.mp4"), "/out.mp4")
+        self.assertEqual(self._volumes(mocked), [0.0, an._UNMEASURED_TRIM])
+
+    def test_a_silent_clip_passes_on_the_first_encode(self):
+        silent = self._ok(stderr=_ebur128_summary(-1.0).replace("-1.0", "-inf"))
+        with mock.patch.object(
+            an, "proc_run", side_effect=[self._ok(stderr=""), self._ok(), silent],
+        ) as mocked:
+            an.normalize_audio("/in.mp4", "/out.mp4")
+        self.assertEqual(mocked.call_count, 3)
 
     def test_raises_on_apply_failure(self):
         fail = mock.Mock(returncode=1, stdout="", stderr="broken")

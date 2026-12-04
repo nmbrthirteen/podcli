@@ -35,6 +35,7 @@ from services.audio_normalize import normalize_audio
 from services.video_cut import cut_segment, cut_multi_segment
 from services.motion_filters import (
     build_cam_expr as _build_cam_expr,
+    cam_expr_cut_times as _cam_expr_cut_times,
     build_offset_expr as _build_offset_expr,
     build_motion_blur_filter as _build_motion_blur_filter,
     build_motion_zoom_filter as _build_motion_zoom_filter,
@@ -73,6 +74,7 @@ def _scale(width: int, height: int, source_path: str, options: str = "") -> str:
     return scale_filter(
         width, height, media_probe.source_color_matrix(source_path), options,
         hdr_transfer=media_probe.source_hdr_transfer(source_path),
+        source_range=media_probe.source_color_range(source_path),
     )
 
 
@@ -1380,9 +1382,10 @@ def _look_room_x(
             continue
         offset = _look_room_offset(face.get("yaw"), crop_w)
         samples.append((t, _limit_look_room(offset, face["cx"], center, crop_w)))
-    # follow_within_runs writes a cut as two keys 1ms apart.
-    jumps = tuple(t1 for (t0, x0), (t1, x1) in zip(camera_keys, camera_keys[1:])
-                  if t1 - t0 < 0.01 and x0 != x1)
+    # follow_within_runs writes a cut as two keys 1ms apart, with the same x
+    # when both shots frame the same spot.
+    jumps = tuple(t1 for (t0, _), (t1, _) in zip(camera_keys, camera_keys[1:])
+                  if t1 - t0 < 0.01)
     keys = _look_room_keyframes(samples, crop_w, cuts=jumps)
     if keys:
         log_event("crop", "look-room",
@@ -2276,6 +2279,7 @@ def _track_and_crop_inner(
     )
 
     # ── Build FFmpeg filter ──────────────────────────────────────
+    cuts[:] = []
     if not keyframes_x:
         crop_x = max(0, (width - crop_w) // 2)
         x_expr = _look_room_x(str(crop_x), [(0.0, crop_x)], detections, crop_w, width)
@@ -2287,6 +2291,8 @@ def _track_and_crop_inner(
         # Simplify keyframes to reduce expression complexity
         keyframes_x = _simplify_keyframes(keyframes_x)
         x_expr = _build_cam_expr(keyframes_x, duration, has_any_split)
+        if x_expr is not None:
+            cuts[:] = _cam_expr_cut_times(keyframes_x, crop_w / 4, has_any_split)
         if has_any_split:
             # Split/single layout switches are the harshest reframes. Use a
             # stronger, longer blur mask to hide the handoff while keeping
@@ -2314,7 +2320,6 @@ def _track_and_crop_inner(
             x_expr = _look_room_x(x_expr, keyframes_x, detections, crop_w, width)
         vf = f"crop={crop_w}:{crop_h}:{x_expr}:{crop_y}{blur_filter},{_scale(target_w, target_h, input_path)}{zoom_filter}"
 
-    cuts[:] = _crop_jump_times(keyframes_x, crop_w)
     return _run_ffmpeg_with_fallback(
         intermediate=True,
         cmd_parts_before_enc=["ffmpeg", "-y", "-i", input_path, "-vf", vf],
@@ -2803,6 +2808,8 @@ def _use_face_map(
         )
 
     if len(expr_parts) > 30:
+        if cuts is not None:
+            cuts.clear()
         return str(default_x)
 
     return "".join(expr_parts) + str(default_x) + ")" * len(expr_parts)

@@ -34,14 +34,15 @@ export const GLYPH_EM_CAPS = 0.68;
  *
  * `rows` is how many rows each chunk takes on screen. Null when a named stop
  * was asked for, or when there are no faces and no anchor; the style keeps
- * its own margin then.
+ * its own margin then. A chunk in a shot no face was seen in is null too,
+ * unless an anchor gives it a centre line.
  */
 export function useCaptionBottoms(
   chunks: Chunk[],
   rows: number[],
   block: CaptionBlock,
   placing: Placing,
-): number[] | null {
+): (number | null)[] | null {
   const { height } = useVideoConfig();
   const s = captionScale(height);
   const { faces, shotCuts, captionPosition, defaultBottom, ceiling, anchor } = placing;
