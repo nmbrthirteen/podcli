@@ -69,6 +69,17 @@ class DtwWordAssemblyTests(unittest.TestCase):
         self.assertEqual(_short_share(self.words), 0.0)
         self.assertGreater(_short_share(_offset_words(self.transcription)), 0.0)
 
+    def test_no_word_with_real_width_runs_past_its_segment(self):
+        segment_ends = []
+        for seg in self.transcription:
+            segment_ends.extend([seg["offsets"]["to"] / 1000.0] * len(_tokens_to_words(seg["tokens"])))
+        crossing = [
+            (w["word"], w["start"], w["end"], end)
+            for w, end in zip(self.words, segment_ends)
+            if w["start"] < end < w["end"]
+        ]
+        self.assertEqual(crossing, [])
+
     def test_word_before_a_pause_keeps_its_own_length(self):
         # "in" (dtw 6.82) is followed by a pause, then "now" at 7.82.
         word = next(w for w in self.words if w["word"] == "in" and w["start"] > 6.5)
@@ -115,6 +126,30 @@ class DtwSegmentEdgeTests(unittest.TestCase):
         ]
         words, _ = _assemble_words(transcription)
         self.assertEqual(words[1]["start"], 1.4)
+
+    def test_a_word_end_stops_at_its_segment_end(self):
+        transcription = [
+            {"offsets": {"from": 0, "to": 1000}, "tokens": [
+                _tok(" this", 0, 600, 10),
+                _tok(" really", 600, 1000, 86),
+            ]},
+            {"offsets": {"from": 1000, "to": 3000}, "tokens": [_tok(" happened", 1000, 2000, 112)]},
+        ]
+        words, _ = _assemble_words(transcription)
+        self.assertEqual(words[1]["start"], 0.76)
+        self.assertEqual(words[1]["end"], 1.0)
+
+    def test_widening_a_short_word_stops_at_its_segment_end(self):
+        transcription = [
+            {"offsets": {"from": 0, "to": 1000}, "tokens": [
+                _tok(" this", 0, 900, 10),
+                _tok(" a", 960, 980, 106),
+            ]},
+            {"offsets": {"from": 1000, "to": 3000}, "tokens": [_tok(" happened", 1000, 2000, 110)]},
+        ]
+        words, _ = _assemble_words(transcription)
+        self.assertLessEqual(words[1]["end"], 1.0)
+        self.assertGreater(words[1]["end"], words[1]["start"])
 
     def test_punctuation_t_dtw_does_not_stretch_the_word(self):
         transcription = [{"offsets": {"from": 0, "to": 5000}, "tokens": [

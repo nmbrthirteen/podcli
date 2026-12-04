@@ -168,6 +168,7 @@ def _dtw_timed_words(words: list[dict]) -> Optional[list[dict]]:
     use_dtw = [dtw_fits(w) for w in words]
     starts = [onset(w["dtw_start"]) if ok else w["start"] for w, ok in zip(words, use_dtw)]
     out: list[dict] = []
+    limits: list[Optional[float]] = []
     prev_start = 0.0
     for i, w in enumerate(words):
         start = max(starts[i], prev_start)
@@ -180,18 +181,26 @@ def _dtw_timed_words(words: list[dict]) -> Optional[list[dict]]:
         end = start + spoken
         if i + 1 < len(words):
             end = min(end, max(starts[i + 1], start))
+        # A word that starts past its segment end only does so through the
+        # zero-width exception in dtw_fits, and has no end inside it to keep.
+        segment_end = w.get("segment_end")
+        limit = segment_end if segment_end is not None and start < segment_end else None
+        if limit is not None:
+            end = min(end, limit)
         out.append({**_without_dtw(w), "start": start, "end": end})
+        limits.append(limit)
         prev_start = start
-    _widen_short_words(out)
+    _widen_short_words(out, limits)
     return [{**w, "start": round(w["start"], 3), "end": round(w["end"], 3)} for w in out]
 
 
-def _widen_short_words(words: list[dict]) -> None:
+def _widen_short_words(words: list[dict], limits: list[Optional[float]]) -> None:
     """Give a word under the floor time from a longer neighbour.
 
     DTW steps in 20 ms frames, so a short function word often lands on two or
     three of them and its caption highlight flashes. Moving a shared boundary
-    by a frame or two stays inside that error.
+    by a frame or two stays inside that error. limits[i] is the latest end
+    words[i] may take, or None.
     """
     for i, w in enumerate(words):
         need = _MIN_WORD_SECONDS - (w["end"] - w["start"])
@@ -200,6 +209,8 @@ def _widen_short_words(words: list[dict]) -> None:
         if i + 1 < len(words) and words[i + 1]["start"] - w["end"] < 1e-6:
             nxt = words[i + 1]
             give = min(need, max(0.0, (nxt["end"] - nxt["start"]) - _MIN_WORD_SECONDS))
+            if limits[i] is not None:
+                give = min(give, max(0.0, limits[i] - w["end"]))
             w["end"] += give
             nxt["start"] += give
             need -= give
