@@ -4,8 +4,8 @@ import type { Word, CaptionStyle, CaptionPosition } from "../types";
 import { captionScale, safeFor } from "../types";
 import { buildChunks, activeChunkAt, splitCaptionLines } from "../chunks";
 import type { FaceBand } from "../placement";
-import { wrappedRows } from "../placement";
-import { GLYPH_EM, useCaptionBottoms } from "./use-caption-bottoms";
+import { halvesRows } from "./caption-rows";
+import { useCaptionBottoms } from "./use-caption-bottoms";
 
 interface Props {
   words: Word[];
@@ -105,11 +105,9 @@ export const KaraokeCaptions: React.FC<Props> = ({
     clipEnd: durationInFrames / fps,
   }), [words, style.wordsPerChunk, durationInFrames, fps]);
 
-  // A single nowrap line is one row however long it runs.
-  const rows = useMemo(() => chunks.map((chunk) => (singleLine ? 1 : linesOf(chunk.words, false)
-    .reduce((sum, line) => sum + (line.length > 0
-      ? wrappedRows(line.map((w) => w.word), fontSize, width - 2 * INSET * s, GLYPH_EM)
-      : 0), 0))), [chunks, singleLine, fontSize, width, s]);
+  const rows = useMemo(() => chunks.map((chunk) => halvesRows(
+    chunk.words.map((w) => w.word), singleLine, fontSize, width - 2 * INSET * s,
+  )), [chunks, singleLine, fontSize, width, s]);
 
   const bottoms = useCaptionBottoms(
     chunks,

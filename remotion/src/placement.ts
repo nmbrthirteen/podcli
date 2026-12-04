@@ -20,9 +20,11 @@ export interface FaceBand {
   mouth?: number;
 }
 
-/** A caption group that first shows at `start`, `lines` lines tall. */
+/** A caption group on screen from `start` until `end`, `lines` lines tall. */
 export interface CaptionSpan {
   start: number;
+  /** When it leaves the screen. Without it, the group counts as an instant at `start`. */
+  end?: number;
   lines: number;
 }
 
@@ -77,8 +79,18 @@ const restingBottom = (lines: number, frame: PlacementFrame) =>
  * The browser wraps by word, so a short count from the total length alone
  * would miss the row a long word pushes down. Glyph width is an average,
  * `em` of the font size per character: close enough to tell one row from two.
+ *
+ * `breakWords` matches a renderer with overflowWrap "anywhere", which breaks a
+ * word longer than the row across rows. Without it the word keeps one row and
+ * runs past its edge.
  */
-export function wrappedRows(words: string[], fontSize: number, width: number, em: number): number {
+export function wrappedRows(
+  words: string[],
+  fontSize: number,
+  width: number,
+  em: number,
+  breakWords = true,
+): number {
   const fits = Math.max(1, Math.floor(width / (fontSize * em)));
   let rows = 1;
   let used = 0;
@@ -91,8 +103,7 @@ export function wrappedRows(words: string[], fontSize: number, width: number, em
       continue;
     }
 
-    // overflowWrap "anywhere" breaks a word longer than the row across rows.
-    const spill = Math.floor(Math.max(0, length - 1) / fits);
+    const spill = breakWords ? Math.floor(Math.max(0, length - 1) / fits) : 0;
 
     if (used > 0) rows += 1;
     rows += spill;
@@ -228,6 +239,9 @@ export function holdsForShot(
  * the tallest group in it. A shot no face was seen in rests on the layout's
  * centre line when it has one. Otherwise it gets null, and the caller places
  * it as it would a clip with no face samples.
+ *
+ * A group still on screen after a cut takes, of the positions its shots hold,
+ * the one that keeps the mouth clear in the most samples of its worst shot.
  */
 export function placeCaptionGroups(
   spans: CaptionSpan[],
@@ -246,15 +260,15 @@ export function placeCaptionGroups(
     return { lines, holds: seen.length === 0 ? null : holdsForShot(from, seen, lines, frame) };
   });
 
-  return spans.map((span) => {
-    const { lines, holds } = shots[shotOf(span.start)];
+  const bottomIn = (k: number, span: CaptionSpan, at: number): number | null => {
+    const { lines, holds } = shots[k];
 
     if (!holds) return frame.center == null ? null : restingBottom(span.lines, frame);
 
     let bottom = holds[0].bottom;
 
     for (const hold of holds) {
-      if (hold.from <= span.start) bottom = hold.bottom;
+      if (hold.from <= at) bottom = hold.bottom;
     }
 
     // On a centre line a shorter group keeps the same middle as the tallest.
@@ -263,5 +277,31 @@ export function placeCaptionGroups(
     }
 
     return bottom;
+  };
+
+  return spans.map((span) => {
+    const first = shotOf(span.start);
+    const end = span.end ?? span.start;
+    const crossed: number[] = [first];
+
+    for (let k = first + 1; k < shots.length && edges[k] < end; k += 1) crossed.push(k);
+
+    const options = crossed.flatMap((k) => {
+      const bottom = bottomIn(k, span, Math.max(span.start, edges[k]));
+
+      return bottom == null ? [] : [bottom];
+    });
+
+    if (crossed.length === 1 || options.length === 0) return bottomIn(first, span, span.start);
+
+    const shown = crossed.flatMap((k) => {
+      const seen = faces.filter((f) => f.t >= Math.max(span.start, edges[k]) && f.t < Math.min(end, edges[k + 1]));
+
+      return seen.length > 0 ? [seen] : [];
+    });
+
+    const worst = (bottom: number) => Math.min(1, ...shown.map((seen) => share(bottom, span.lines, seen, frame)));
+
+    return options.reduce((best, bottom) => (worst(bottom) > worst(best) ? bottom : best));
   });
 }

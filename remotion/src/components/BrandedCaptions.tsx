@@ -10,6 +10,7 @@ import {
 } from "../types";
 import { buildChunks, activeChunkAt, splitCaptionLines } from "../chunks";
 import type { FaceBand } from "../placement";
+import { brandedRows } from "./caption-rows";
 import { useCaptionBottoms } from "./use-caption-bottoms";
 
 interface Props {
@@ -39,6 +40,7 @@ const LINE_HEIGHT = 1.25;
 const LINE_GAP = 8;
 const PILL_PAD = 4;
 const FLOOR = 80;
+const CAPTION_INSET = 60;
 
 /**
  * Active pill rendered as an absolutely positioned background behind the word.
@@ -196,10 +198,9 @@ export const BrandedCaptions: React.FC<Props> = ({
 
   const fontSize = scaledStyle.fontSize;
 
-  const rows = useMemo(
-    () => chunks.map((chunk) => (splitCaptionLines(chunk.words, 2, singleLine)[1].length > 0 ? 2 : 1)),
-    [chunks, singleLine],
-  );
+  const rows = useMemo(() => chunks.map((chunk) => brandedRows(
+    chunk.words.map((w) => w.word), singleLine, fontSize, width - 2 * CAPTION_INSET * s,
+  )), [chunks, singleLine, fontSize, width, s]);
 
   const placements = useCaptionBottoms(
     chunks,
@@ -228,8 +229,8 @@ export const BrandedCaptions: React.FC<Props> = ({
             style={{
               position: "absolute",
               bottom: captionBottom,
-              left: 60 * s,
-              right: 60 * s,
+              left: CAPTION_INSET * s,
+              right: CAPTION_INSET * s,
               display: "flex",
               flexDirection: "column",
               alignItems: "center",

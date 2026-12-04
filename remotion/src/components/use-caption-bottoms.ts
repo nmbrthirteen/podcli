@@ -24,10 +24,6 @@ export interface Placing {
 /** Clearance kept between a caption block and a mouth, in reference units. */
 const FACE_GAP = 24;
 
-/** Average glyph advance per character, as a share of the font size. */
-export const GLYPH_EM = 0.55;
-export const GLYPH_EM_CAPS = 0.68;
-
 /**
  * Bottom margin, in px, for every chunk in order: one steady spot per shot,
  * clear of the speaker's mouth.
@@ -54,7 +50,7 @@ export function useCaptionBottoms(
     if (captionPosition !== "auto" || (!hasFaces && anchor == null)) return null;
 
     return placeCaptionGroups(
-      chunks.map((chunk, i) => ({ start: chunk.start, lines: rows[i] ?? 1 })),
+      chunks.map((chunk, i) => ({ start: chunk.start, end: chunk.displayEnd, lines: rows[i] ?? 1 })),
       faces ?? [],
       {
         height,

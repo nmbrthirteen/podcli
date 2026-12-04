@@ -103,6 +103,20 @@ describe("placeCaptionGroups", () => {
     });
   });
 
+  it("clears the mouth in every shot a group stays on screen through", () => {
+    const faces = [...held(MEDIUM, 0, 10), ...held(CLOSE, 10, 20)];
+    const placed = placeCaptionGroups([{ start: 9, end: 11.5, lines: 1 }], faces, FRAME, [10]);
+
+    expect(placed[0]).toBeCloseTo(UNDER_NOSE);
+  });
+
+  it("keeps its own shot's position when a group leaves at the cut", () => {
+    const faces = [...held(MEDIUM, 0, 10), ...held(CLOSE, 10, 20)];
+    const placed = placeCaptionGroups([{ start: 9, end: 10, lines: 1 }], faces, FRAME, [10]);
+
+    expect(placed[0]).toBe(420);
+  });
+
   it("holds against a one second blip", () => {
     const faces = [...held(MEDIUM, 0, 8), ...held(CLOSE, 8, 9), ...held(MEDIUM, 9, 20)];
     const placed = placeCaptionGroups(groups(0, 20), faces, FRAME);
@@ -188,6 +202,10 @@ describe("wrappedRows", () => {
 
   it("breaks a word longer than the row across rows", () => {
     expect(wrappedRows(["a", "x".repeat(40)], 100, 960, 0.55)).toBe(4);
+  });
+
+  it("keeps a word longer than the row on one row when words do not break", () => {
+    expect(wrappedRows(["a", "x".repeat(40), "b"], 100, 960, 0.55, false)).toBe(3);
   });
 });
 
