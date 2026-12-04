@@ -11,6 +11,7 @@ import json
 import re
 
 from services.media_probe import ffmpeg_timeout, get_media_duration_seconds
+from utils.log import warn as log_warn
 from utils.proc import run as proc_run
 
 
@@ -104,13 +105,27 @@ def normalize_audio(
         peak = measure_true_peak(output_path, timeout)
         if peak is None:
             encode(trim_db + _UNMEASURED_TRIM)
+            _check_final_peak(output_path, timeout)
             return output_path
         step = peak_trim_db(peak)
         if step == 0.0:
             return output_path
         trim_db += step
     encode(trim_db - _FINAL_MARGIN)
+    _check_final_peak(output_path, timeout)
     return output_path
+
+
+def _check_final_peak(path: str, timeout: float) -> None:
+    """Measure the last encode and say so when it can't be shown under the ceiling.
+
+    The clip still ships: a peak a fraction over the ceiling beats no clip.
+    """
+    peak = measure_true_peak(path, timeout)
+    if peak is None:
+        log_warn("audio", "couldn't measure the true peak after the final trim", path=path)
+    elif peak > TRUE_PEAK_CEILING:
+        log_warn("audio", f"true peak {peak:.1f} dBTP is over the {TRUE_PEAK_CEILING:.0f} dBTP ceiling", path=path)
 
 
 def peak_trim_db(true_peak: float, ceiling: float = TRUE_PEAK_CEILING) -> float:

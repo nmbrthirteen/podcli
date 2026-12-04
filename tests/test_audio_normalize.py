@@ -222,11 +222,11 @@ class NormalizeAudioTests(unittest.TestCase):
         effects = [self._ok(stderr="")]
         for _ in range(an._MAX_TRIMS + 1):
             effects += [self._ok(), self._peak(0.5)]
-        effects.append(self._ok())
+        effects += [self._ok(), self._peak(-1.4)]
         with mock.patch.object(an, "proc_run", side_effect=effects) as mocked:
             an.normalize_audio("/in.mp4", "/out.mp4")
-        # One more encode than the measured attempts, and nothing measures it.
-        self.assertEqual(mocked.call_count, 1 + 2 * (an._MAX_TRIMS + 1) + 1)
+        # The final trim is encoded, then measured once more.
+        self.assertEqual(mocked.call_count, 1 + 2 * (an._MAX_TRIMS + 1) + 2)
         trims = self._volumes(mocked)
         self.assertEqual(len(trims), an._MAX_TRIMS + 2)
         step = an.peak_trim_db(0.5)
@@ -234,11 +234,23 @@ class NormalizeAudioTests(unittest.TestCase):
         self.assertAlmostEqual(trims[-1] - trims[-2], step - an._FINAL_MARGIN, places=2)
         self.assertLessEqual(0.5 + trims[-1] - trims[-2], an.TRUE_PEAK_CEILING - an._FINAL_MARGIN)
 
+    def test_a_final_peak_still_over_the_ceiling_is_reported(self):
+        effects = [self._ok(stderr="")]
+        for _ in range(an._MAX_TRIMS + 1):
+            effects += [self._ok(), self._peak(0.5)]
+        effects += [self._ok(), self._peak(-0.6)]
+        with (
+            mock.patch.object(an, "proc_run", side_effect=effects),
+            mock.patch.object(an, "log_warn") as warned,
+        ):
+            self.assertEqual(an.normalize_audio("/in.mp4", "/out.mp4"), "/out.mp4")
+        self.assertIn("over the -1 dBTP ceiling", warned.call_args.args[1])
+
     def test_a_failed_measurement_is_not_a_pass(self):
         failed = mock.Mock(returncode=1, stdout="", stderr="decode error")
         with mock.patch.object(
             an, "proc_run",
-            side_effect=[self._ok(stderr=""), self._ok(), failed, self._ok()],
+            side_effect=[self._ok(stderr=""), self._ok(), failed, self._ok(), self._peak(-3.0)],
         ) as mocked:
             self.assertEqual(an.normalize_audio("/in.mp4", "/out.mp4"), "/out.mp4")
         self.assertEqual(self._volumes(mocked), [0.0, an._UNMEASURED_TRIM])
