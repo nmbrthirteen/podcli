@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -575,16 +576,21 @@ func claudeMCPState() mcpState {
 	return mcpGetState(claude, self)
 }
 
-// mcpGetState asks an agent CLI for its podcli entry. A CLI that blocks
-// (a locked keychain, a slow health check) would otherwise hang doctor and
-// every app waiting on it, so the check gives up after 10 seconds.
+// mcpProbeTimeout bounds one `mcp get` call. A CLI that blocks (a locked
+// keychain, a slow health check) would otherwise hang doctor and every app
+// waiting on it.
+var mcpProbeTimeout = 10 * time.Second
+
+// mcpGetState asks an agent CLI for its podcli entry.
 func mcpGetState(cli, self string) mcpState {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), mcpProbeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cli, "mcp", "get", "podcli")
 	cmd.WaitDelay = time.Second
 	out, err := cmd.CombinedOutput()
-	if ctx.Err() != nil {
+	// ErrWaitDelay: the CLI exited but a child kept the pipe open, so the
+	// output may be cut short.
+	if ctx.Err() != nil || errors.Is(err, exec.ErrWaitDelay) {
 		return mcpUnknown
 	}
 	if err == nil && strings.Contains(string(out), self) {
