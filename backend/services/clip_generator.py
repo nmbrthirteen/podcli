@@ -1935,8 +1935,12 @@ def generate_clip(
             shutil.copy2(caption_overlay_path, persisted_overlay)
             out["caption_overlay_path"] = persisted_overlay
             if os.path.exists(cropped_path):
+                # cropped.mp4 is the near-lossless intermediate, ~35 Mbps.
                 persisted_source = f"{base}_source.mp4"
-                shutil.copy2(cropped_path, persisted_source)
+                if delivered_crop_path and os.path.exists(delivered_crop_path):
+                    shutil.copy2(delivered_crop_path, persisted_source)
+                else:
+                    _encode_for_delivery(cropped_path, persisted_source)
                 out["cropped_source_path"] = persisted_source
         return out
 

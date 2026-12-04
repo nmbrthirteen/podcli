@@ -1118,6 +1118,44 @@ class SidecarsAndCleanVariantTests(unittest.TestCase):
         self.assertEqual(deliver.call_count, 1)
         self.assertTrue(deliver.call_args.args[0].endswith("cropped.mp4"))
 
+    def test_the_resolve_overlay_source_ships_at_delivery_quality(self):
+        """_source.mp4 sits under the overlay in Resolve: it is delivered, so
+        it must not be the near-lossless intermediate (35.8 Mbps, Baseline)."""
+        from services import clip_generator as cg
+
+        def fake_remotion(video_path, output_path, **_kw):
+            shutil.copy2(video_path, output_path)
+            overlay = cg._kept_caption_overlay_path(output_path)
+            with open(overlay, "wb") as fh:
+                fh.write(b"overlay")
+            return True, overlay
+
+        words = [
+            {"word": "hello", "start": 0.2, "end": 0.6, "speaker": None},
+            {"word": "world", "start": 0.7, "end": 1.1, "speaker": None},
+        ]
+        with mock.patch.object(cg, "_render_with_remotion", side_effect=fake_remotion):
+            result = cg.generate_clip(
+                video_path=self.src,
+                start_second=0,
+                end_second=2.0,
+                caption_style="hormozi",
+                crop_strategy="center",
+                transcript_words=words,
+                title="overlay_source_test",
+                output_dir=os.path.join(self.tmpdir, "out_overlay"),
+                clean_fillers=False,
+                keep_caption_overlay=True,
+            )
+        source = result["cropped_source_path"]
+        self.assertTrue(source.endswith("_source.mp4"))
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=profile", "-of", "csv=p=0", source],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(probe.stdout.strip(), "High")
+
     def test_non_speech_tags_never_reach_the_subtitles(self):
         from services import clip_generator as cg
 
