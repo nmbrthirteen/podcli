@@ -764,6 +764,31 @@ class CleanClipEdgeTests(unittest.TestCase):
         ]
         self.assertAlmostEqual(cg._snap_to_sentence_start(words, 261.6, 280.0), 261.58, places=3)
 
+    def test_start_in_the_tail_of_a_sentence_opens_on_the_next_one(self):
+        words = [
+            _word("a", 184.10, 184.18),
+            _word("talent.", 184.34, 184.72),
+            _word("And", 185.44, 185.60),
+            _word("my", 185.60, 185.73),
+        ]
+        self.assertAlmostEqual(cg._snap_to_sentence_start(words, 184.6, 214.0), 185.36, places=3)
+
+    def test_start_clears_the_tail_of_the_previous_word(self):
+        words = [
+            _word("done.", 9.0, 10.3),
+            _word("So", 10.4, 10.6),
+            _word("then", 10.6, 11.0),
+        ]
+        self.assertAlmostEqual(cg._snap_to_sentence_start(words, 10.1, 20.0), 10.32, places=3)
+
+    def test_end_inside_the_next_word_is_pulled_back(self):
+        words = [
+            _word("extraordinary.", 156.59, 157.59),
+            _word("And", 157.55, 157.76),
+            _word("the", 157.76, 157.92),
+        ]
+        self.assertAlmostEqual(cg._snap_to_sentence_end(words, 150.0, 157.6), 157.53, places=3)
+
     def test_end_ignores_a_trailing_tag(self):
         words = [
             _word("a", 248.98, 249.03),

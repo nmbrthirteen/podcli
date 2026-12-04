@@ -107,6 +107,10 @@ def _starts_sentence(ordered: list[dict], idx: int) -> bool:
     )
 
 
+def _midpoint(word: dict) -> float:
+    return (word["start"] + word["end"]) / 2
+
+
 def _padded_start(ordered: list[dict], idx: int) -> float:
     word = ordered[idx]
     start = word["start"] - _START_PAD
@@ -128,18 +132,23 @@ def _snap_to_sentence_start(
     max_back: float = 6.0, max_forward: float = 3.0,
 ) -> float:
     ordered = _speech_words(transcript_words)
+    # A word mostly before the start belongs to the previous sentence.
     first_idx = next(
-        (i for i, w in enumerate(ordered) if w["end"] > start_second and w["start"] < end_second),
+        (i for i, w in enumerate(ordered) if _midpoint(w) > start_second and w["start"] < end_second),
         None,
     )
     if first_idx is None:
         return start_second
 
     def opening(start: float) -> float:
-        # Never open on a tag, laughter or dead air before the first word.
-        if ordered[first_idx]["start"] - start > _MAX_LEADING_GAP:
+        # Never open on the tail of the previous word, a tag, laughter, or dead
+        # air before the first word.
+        first = ordered[first_idx]
+        if first_idx > 0:
+            start = max(start, min(ordered[first_idx - 1]["end"] + _EDGE_GAP, first["start"]))
+        if first["start"] - start > _MAX_LEADING_GAP:
             return _padded_start(ordered, first_idx)
-        return start
+        return round(start, 3)
 
     first = ordered[first_idx]
     if _starts_sentence(ordered, first_idx):
@@ -581,7 +590,7 @@ def _snap_to_sentence_end(
     on a finished sentence also takes a short closing phrase that follows.
     """
     ordered = _speech_words(transcript_words)
-    clip_idx = [i for i, w in enumerate(ordered) if w["end"] > start_second and w["start"] < end_second]
+    clip_idx = [i for i, w in enumerate(ordered) if _midpoint(w) < end_second and w["end"] > start_second]
     if not clip_idx:
         return end_second
 
@@ -592,7 +601,11 @@ def _snap_to_sentence_end(
             tail_idx = _tail_end(ordered, last_idx, max_end, max_extension)
             if tail_idx != last_idx:
                 return max(end_second, _padded_end(ordered, tail_idx))
-        return max(end_second, _padded_end(ordered, last_idx))
+        end = max(end_second, _padded_end(ordered, last_idx))
+        if last_idx + 1 < len(ordered):
+            # An end that already reaches into the next word is pulled back.
+            end = min(end, max(ordered[last_idx + 1]["start"] - _EDGE_GAP, _padded_end(ordered, last_idx)))
+        return round(end, 3)
 
     for idx in range(last_idx + 1, len(ordered)):
         w = ordered[idx]
