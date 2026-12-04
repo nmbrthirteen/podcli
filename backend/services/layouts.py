@@ -935,7 +935,13 @@ def render_split(
         pieces = cameras["people"]
         sources = [pieces[0][0].path, pieces[1][0].path]
         dims = [_source_dims(path) for path in sources]
-        faces = [own_face(sample_pieces(pieces[k]), dims[k][0]) for k in (0, 1)]
+        try:
+            sampled = [sample_pieces(pieces[k]) for k in (0, 1)]
+        except Exception as exc:
+            log_event("layout", "camera_faces_failed", level="warn", error=f"{type(exc).__name__}: {exc}")
+            report["layout_reason"] = "split could not find faces in the cameras"
+            return None
+        faces = [own_face(sampled[k], dims[k][0]) for k in (0, 1)]
         people = [frame_person(faces[k], *dims[k], aspect, SPLIT_FACE_SHARE, duration) for k in (0, 1)]
         for k in (0, 1):
             if not any(f for _, f in faces[k]) and any(f for _, f in faces[1 - k]):

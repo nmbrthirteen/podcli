@@ -441,6 +441,31 @@ class FrameClipTests(unittest.TestCase):
         self.assertEqual(report["layout_used"], "speaker")
         self.assertIsNone(crop.call_args.kwargs["sampled"])
 
+    def split_with_cameras(self, **patches):
+        from services import video_processor as vp
+
+        report = {}
+        cameras = {"people": [[L.Piece("a.mp4", 0.0, 5.0)], [L.Piece("b.mp4", 0.0, 5.0)]]}
+        with mock.patch.object(L, "_source_dims", return_value=(1920, 1080)), \
+             mock.patch.object(L, "_fps", return_value=30.0), \
+             mock.patch.object(vp, "sample_clip_faces", return_value=([], 5.0)), \
+             mock.patch.object(vp, "crop_to_vertical", return_value="speaker.mp4"), \
+             mock.patch.multiple(L, **patches):
+            out = L.frame_clip("in.mp4", "out.mp4", layout="split", target_dims=(1080, 1920),
+                               reframe=True, report=report, cameras=cameras)
+        return out, report
+
+    def test_a_camera_detector_failure_on_split_falls_back_to_speaker(self):
+        out, report = self.split_with_cameras(sample_pieces=mock.Mock(side_effect=RuntimeError("detector")))
+        self.assertEqual(out, "speaker.mp4")
+        self.assertEqual(report["layout_used"], "speaker")
+        self.assertIn("split", report["layout_warning"])
+
+    def test_a_split_encode_failure_still_raises(self):
+        with self.assertRaises(RuntimeError):
+            self.split_with_cameras(sample_pieces=mock.Mock(return_value=[]),
+                                    _encode=mock.Mock(side_effect=RuntimeError("encode")))
+
     def test_an_inset_with_no_faces_spans_the_whole_clip(self):
         from services import media_probe
         from services import video_processor as vp
