@@ -40,10 +40,18 @@ def export_timelines(folder: str, targets: list[str], *, language: str = "en") -
     timelines: dict[str, str] = {}
     if "fcp" in targets:
         timelines["fcp"] = str(write_fcpxml(sequences, out_dir / f"{name}.fcpxml", project_name=name, language=language))
+    resolve_all: list[str] = []
     if "resolve" in targets:
-        timelines["resolve"] = str(write_fcpxml(
-            sequences, out_dir / f"{name} (Resolve).fcpxml", project_name=name, language=language, compound=True,
-        ))
+        # A Resolve timeline has one format and rate, so each group of shorts gets its own file.
+        groups: dict[tuple, list[ShortSequence]] = {}
+        for seq in sequences:
+            groups.setdefault((seq.width, seq.height, round(seq.fps, 3)), []).append(seq)
+        for (width, height, fps), group in groups.items():
+            label = f" (Resolve, {width}x{height} {fps:g}fps)" if len(groups) > 1 else " (Resolve)"
+            resolve_all.append(str(write_fcpxml(
+                group, out_dir / f"{name}{label}.fcpxml", project_name=name, language=language, compound=True,
+            )))
+        timelines["resolve"] = resolve_all[0]
     premiere_captions: list[str] = []
     if "premiere" in targets:
         timelines["premiere"] = str(write_xmeml(sequences, out_dir / f"{name} (Premiere).xml", project_name=name))
@@ -58,7 +66,7 @@ def export_timelines(folder: str, targets: list[str], *, language: str = "en") -
     for info in details:
         info.pop("clip_stem")
 
-    return {
+    result = {
         "ok": True,
         "folder": str(root),
         "timelines_dir": str(out_dir),
@@ -67,6 +75,9 @@ def export_timelines(folder: str, targets: list[str], *, language: str = "en") -
         "sequences": details,
         "skipped": skipped,
     }
+    if len(resolve_all) > 1:
+        result["resolve_all"] = resolve_all
+    return result
 
 
 def load_sequences(root: Path) -> tuple[list[ShortSequence], list[dict], list[dict]]:

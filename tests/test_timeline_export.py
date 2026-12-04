@@ -144,6 +144,44 @@ def test_resolve_variant_wraps_each_short_in_a_compound(tmp_path):
     assert len(root.findall("resources/asset")) == 1
 
 
+def test_resolve_ref_clip_never_outruns_its_compound(tmp_path):
+    a = _sequence(tmp_path, fps=30.0, title="Thirty")
+    b = _sequence(tmp_path, fps=25.0, title="Twenty-five")
+    b.pieces[0].frames = 53  # 103 frames at 25fps is 123.6 frames at 30
+    root = ET.parse(write_fcpxml([a, b], tmp_path / "r.fcpxml", project_name="Ep", compound=True)).getroot()
+    compounds = {m.get("id"): Fraction(m.find("sequence").get("duration")[:-1]) for m in root.iter("media")}
+    for ref in root.iter("ref-clip"):
+        assert Fraction(ref.get("duration")[:-1]) <= compounds[ref.get("ref")]
+
+
+def test_resolve_writes_one_timeline_per_format_and_rate(tmp_path, monkeypatch):
+    from services import timeline_export as te
+
+    seqs = [
+        _sequence(tmp_path, fps=30.0, title="A"),
+        _sequence(tmp_path, fps=25.0, title="B"),
+        _sequence(tmp_path, fps=30.0, title="C"),
+    ]
+    def loaded(shorts):
+        return lambda root: (shorts, [{"title": s.title, "clip_stem": s.title} for s in shorts], [])
+
+    monkeypatch.setattr(te, "load_sequences", loaded(seqs))
+    result = export_timelines(str(tmp_path), ["resolve"])
+    out = tmp_path / "timelines"
+    assert result["resolve_all"] == [
+        str(out / f"{tmp_path.name} (Resolve, 1080x1920 30fps).fcpxml"),
+        str(out / f"{tmp_path.name} (Resolve, 1080x1920 25fps).fcpxml"),
+    ]
+    assert result["timelines"] == {"resolve": result["resolve_all"][0]}
+    names = [[m.get("name") for m in ET.parse(p).getroot().iter("media")] for p in result["resolve_all"]]
+    assert names == [["A", "C"], ["B"]]
+
+    monkeypatch.setattr(te, "load_sequences", loaded(seqs[:1]))
+    result = export_timelines(str(tmp_path), ["resolve"])
+    assert result["timelines"] == {"resolve": str(out / f"{tmp_path.name} (Resolve).fcpxml")}
+    assert "resolve_all" not in result
+
+
 def test_xmeml_frames_paths_reframe_and_audio(tmp_path):
     out = write_xmeml([_sequence(tmp_path), _sequence(tmp_path, title="Second")], tmp_path / "p.xml", project_name="Ep 12")
     text = out.read_text()

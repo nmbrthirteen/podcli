@@ -2231,6 +2231,8 @@ def cmd_process(args):
             timelines = export_timelines(output_dir, list(TARGETS))
             for target, path in timelines["timelines"].items():
                 print(f"  ✓ {target} timeline: {path}")
+            for path in timelines.get("resolve_all", [])[1:]:
+                print(f"  ✓ resolve timeline: {path}")
         except (OSError, ValueError, RuntimeError) as e:
             print(f"  ! Timelines not written: {e}", file=sys.stderr)
 
@@ -4211,6 +4213,8 @@ def cmd_export(args):
     print(f"  {len(result['sequences'])} clips on the timeline")
     for target, path in result["timelines"].items():
         print(f"  ✓ {target}: {path}")
+    for path in result.get("resolve_all", [])[1:]:
+        print(f"  ✓ resolve: {path}")
     if result["premiere_captions"]:
         print(f"  ✓ premiere captions: {os.path.dirname(result['premiere_captions'][0])}")
     for seq in result["sequences"]:

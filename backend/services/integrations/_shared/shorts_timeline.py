@@ -14,6 +14,7 @@ one timeline, the shape the Resolve integration already ships.
 """
 from __future__ import annotations
 
+import math
 import xml.etree.ElementTree as ET
 from fractions import Fraction
 from pathlib import Path
@@ -148,7 +149,8 @@ def write_fcpxml(
     if compound:
         first = sequences[0]
         master_fmt = format_id(first.width, first.height, first.fps)
-        master_frames = [round(fx.frames_to_seconds(s.frames, s.fps) * fx.fps_fraction(first.fps)) for s in sequences]
+        # Floored so a ref-clip never runs past the compound it plays.
+        master_frames = [math.floor(fx.frames_to_seconds(s.frames, s.fps) * fx.fps_fraction(first.fps)) for s in sequences]
         project = ET.SubElement(event, "project", {"name": project_name})
         master = ET.SubElement(project, "sequence", {
             "format": master_fmt,
