@@ -19,6 +19,7 @@ import shutil
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from html.parser import HTMLParser
 from typing import Callable, Optional
 
 from config.paths import paths
@@ -140,6 +141,46 @@ def apple_feed(url: str) -> Optional[str]:
         return None
 
 
+class _PageReader(HTMLParser):
+    """A page's title, meta tags, icon and visible text, read by attribute name."""
+
+    SKIP = {"script", "style", "noscript", "svg", "template"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.meta: dict[str, str] = {}
+        self.icon: Optional[str] = None
+        self.title = ""
+        self.text: list[str] = []
+        self._skipping = 0
+        self._in_title = False
+
+    def handle_starttag(self, tag: str, attrs: list) -> None:
+        found = {k.lower(): v for k, v in attrs if v is not None}
+        if tag in self.SKIP:
+            self._skipping += 1
+        elif tag == "title":
+            self._in_title = True
+        elif tag == "meta":
+            key = (found.get("name") or found.get("property") or "").lower()
+            if key and "content" in found:
+                self.meta.setdefault(key, found["content"])
+        elif tag == "link" and "icon" in (found.get("rel") or "").lower() and found.get("href"):
+            self.icon = self.icon or found["href"]
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self.SKIP and self._skipping:
+            self._skipping -= 1
+        elif tag == "title":
+            self._in_title = False
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self.title += data
+        elif not self._skipping:
+            self.text.append(data)
+
+
 def page_facts(url: str, body: bytes, limit: int = 12000) -> Optional[dict]:
     """A web page's visible text and the brand hints in its head.
 
@@ -149,28 +190,21 @@ def page_facts(url: str, body: bytes, limit: int = 12000) -> Optional[dict]:
     html = body.decode("utf-8", errors="replace")
     if "<html" not in html.lower()[:2000] and "<body" not in html.lower():
         return None
-
-    def meta(*names: str) -> Optional[str]:
-        for name in names:
-            found = re.search(rf'<meta[^>]+(?:name|property)=["\']{re.escape(name)}["\'][^>]*content=["\']([^"\']+)', html, re.I)
-            if found:
-                return found.group(1)
+    reader = _PageReader()
+    try:
+        reader.feed(html)
+    except Exception:
         return None
-
-    icon = re.search(r'<link[^>]+rel=["\'][^"\']*icon[^"\']*["\'][^>]*href=["\']([^"\']+)', html, re.I)
-    text = re.sub(r"(?is)<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", html)
-    text = re.sub(r"(?s)<[^>]+>", " ", text)
-    text = re.sub(r"&nbsp;|&#160;", " ", text)
-    text = re.sub(r"\s+", " ", text).strip()
+    meta = reader.meta
     return {
         "kind": "page",
         "url": url,
-        "title": (re.search(r"(?is)<title[^>]*>(.*?)</title>", html) or [None, None])[1],
-        "description": meta("description", "og:description"),
-        "image": meta("og:image", "twitter:image"),
-        "theme_color": meta("theme-color"),
-        "icon": urllib.parse.urljoin(url, icon.group(1)) if icon else None,
-        "text": text[:limit],
+        "title": re.sub(r"\s+", " ", reader.title).strip() or None,
+        "description": meta.get("description") or meta.get("og:description"),
+        "image": meta.get("og:image") or meta.get("twitter:image"),
+        "theme_color": meta.get("theme-color"),
+        "icon": urllib.parse.urljoin(url, reader.icon) if reader.icon else None,
+        "text": re.sub(r"\s+", " ", " ".join(reader.text)).strip()[:limit],
     }
 
 

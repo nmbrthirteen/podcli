@@ -13,11 +13,11 @@ from typing import Any, Dict, List, Optional
 # Below this share of matched words the transcript is probably not of this
 # audio (wrong file, different language), and its own estimates are safer.
 MIN_MATCHED_SHARE = 0.5
-# How far a match may sit from where the transcript's own timestamps put the
-# word, measured against the transcript's typical offset so a file that is
-# shifted as a whole still aligns. Estimates inside a turn drift by seconds;
-# a repeated "Thank you." matched ten minutes away is the wrong one.
-MAX_DRIFT_SECONDS = 90.0
+# How far outside its own turn a match may land, after the transcript's typical
+# offset is taken out so a file shifted as a whole still aligns. A word's guessed
+# time can be minutes off inside a long turn, but the turn's own bounds are
+# real: a repeated "Thank you." matched in another part of the episode is not.
+TURN_SLACK_SECONDS = 30.0
 
 _NON_WORD = re.compile(r"[^\w]+", re.UNICODE)
 
@@ -84,6 +84,14 @@ def _fill(words: List[Dict[str, Any]], timed: List[Optional[tuple]]) -> None:
         i = j
 
 
+def _turn_bounds(parsed: Dict[str, Any], count: int) -> Optional[List[tuple]]:
+    """Each word's turn as (start, end), from the segments the words were parsed in order from."""
+    bounds: List[tuple] = []
+    for seg in parsed.get("segments") or []:
+        bounds.extend([(float(seg["start"]), float(seg["end"]))] * len(seg["text"].split()))
+    return bounds if len(bounds) == count else None
+
+
 def align_to_reference(parsed: Dict[str, Any], reference_words: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """Return parsed with word, segment and speaker times taken from reference_words.
 
@@ -95,13 +103,17 @@ def align_to_reference(parsed: Dict[str, Any], reference_words: List[Dict[str, A
     ours = [_norm(w["word"]) for w in words]
     ref = [_norm(w["word"]) for w in reference_words]
     anchors = _anchor(ours, ref)
-    if anchors:
+    turns = _turn_bounds(parsed, len(words))
+    if anchors and turns:
         offsets = sorted(float(reference_words[r]["start"]) - float(words[o]["start"]) for o, r in anchors.items())
         typical = offsets[len(offsets) // 2]
-        anchors = {
-            o: r for o, r in anchors.items()
-            if abs(float(reference_words[r]["start"]) - float(words[o]["start"]) - typical) <= MAX_DRIFT_SECONDS
-        }
+
+        def inside_turn(o: int, r: int) -> bool:
+            lo, hi = turns[o]
+            at = float(reference_words[r]["start"]) - typical
+            return lo - TURN_SLACK_SECONDS <= at <= hi + TURN_SLACK_SECONDS
+
+        anchors = {o: r for o, r in anchors.items() if inside_turn(o, r)}
     if len(anchors) < MIN_MATCHED_SHARE * len(words):
         return None
 
