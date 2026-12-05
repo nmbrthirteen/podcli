@@ -22,13 +22,9 @@ def _shows_dir() -> str:
     return os.path.join(paths["home"], "shows")
 
 
-# PODCLI_SHOW=none already means no show, so no show may be called that.
-RESERVED = {"none"}
-
-
 def slug_for(name: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:48] or "show"
-    return f"{slug}-show" if slug in RESERVED else slug
+    # Never starts with "-", which is how NO_SHOW stays out of every slug.
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:48].strip("-") or "show"
 
 
 def _manifest(slug: str) -> str:

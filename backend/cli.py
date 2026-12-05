@@ -3563,7 +3563,9 @@ def cmd_show(args):
              or "No shows yet. Run `podcli show new \"Show name\" --from <link>`.")
         return
     if action == "use":
-        shows.use(None if args.slug in ("none", "") else args.slug)
+        from config.paths import NO_SHOW
+
+        shows.use(None if args.slug in (NO_SHOW, "") else args.slug)
         emit({"active": paths.get("showSlug") or None},
              f"Active show: {paths.get('showSlug') or 'none'}")
         return
@@ -6003,7 +6005,7 @@ def main():
     show_setup_p.add_argument("--json", action="store_true")
     show_list = show_sub.add_parser("list", help="List shows")
     show_list.add_argument("--json", action="store_true")
-    show_use = show_sub.add_parser("use", help="Make a show the active one (`none` for no show)")
+    show_use = show_sub.add_parser("use", help="Make a show the active one (`-` for no show)")
     show_use.add_argument("slug")
     show_use.add_argument("--json", action="store_true")
     show_cur = show_sub.add_parser("current", help="Print the active show")

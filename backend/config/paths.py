@@ -40,6 +40,9 @@ def _resolve_home() -> Path:
     return (_project_root() / ".podcli").resolve()
 
 
+NO_SHOW = "-"
+
+
 def _resolve_show(home: Path) -> Path | None:
     """The active show's folder, or None when podcli runs as one unnamed show.
 
@@ -49,9 +52,10 @@ def _resolve_show(home: Path) -> Path | None:
     a transcript belongs to a file rather than to whichever show cut it.
     """
     slug = os.environ.get("PODCLI_SHOW", "").strip()
-    # "none" is a caller that already decided on no show, so the marker, which
-    # may name one since, is not read.
-    if slug == "none":
+    # NO_SHOW is a caller that already decided on no show, so the marker, which
+    # may name one since, is not read. It can never be a slug: slugs never
+    # start with "-".
+    if slug == NO_SHOW:
         return None
     if not slug:
         try:
