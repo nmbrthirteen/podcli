@@ -104,7 +104,40 @@ def _typical_offset(anchors: Dict[int, int], turns: List[tuple], reference_words
     for o in sorted(anchors):
         first.setdefault(turns[o][0], o)
     offsets = sorted(float(reference_words[anchors[o]]["start"]) - turns[o][1] for o in first.values())
-    return offsets[len(offsets) // 2]
+    median = offsets[len(offsets) // 2]
+    # One turn cannot tell a shifted file from a phrase said twice, so a shift
+    # needs a second turn that agrees with it; otherwise the transcript's own
+    # clock is taken at its word.
+    agreeing = sum(1 for offset in offsets if abs(offset - median) <= TURN_SLACK_SECONDS)
+    return median if agreeing >= 2 else 0.0
+
+
+def _rematch_turns(ours: List[str], ref: List[str], anchors: Dict[int, int], turns: List[tuple],
+                   reference_words: List[Dict[str, Any]], typical: float) -> Dict[int, int]:
+    """Match each turn that lost most of its anchors again, against only the
+    audio inside its own window, so a repeated phrase finds the occurrence the
+    turn was actually said at instead of going unmatched."""
+    starts = [float(w["start"]) - typical for w in reference_words]
+    by_turn: Dict[int, List[int]] = {}
+    for o, (n, _, _) in enumerate(turns):
+        by_turn.setdefault(n, []).append(o)
+    for n, members in by_turn.items():
+        if sum(1 for o in members if o in anchors) >= len(members) / 2:
+            continue
+        _, lo, hi = turns[members[0]]
+        before = [anchors[o] for o in anchors if o < members[0]]
+        after = [anchors[o] for o in anchors if o > members[-1]]
+        floor = max(before) + 1 if before else 0
+        ceiling = min(after) if after else len(ref)
+        window = [r for r in range(floor, ceiling)
+                  if lo - TURN_SLACK_SECONDS <= starts[r] <= hi + TURN_SLACK_SECONDS]
+        if not window:
+            continue
+        for o in members:
+            anchors.pop(o, None)
+        a, b = window[0], window[-1] + 1
+        _match(ours[members[0]:members[-1] + 1], ref[a:b], members[0], a, anchors, autojunk=False)
+    return anchors
 
 
 def align_to_reference(parsed: Dict[str, Any], reference_words: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -128,6 +161,7 @@ def align_to_reference(parsed: Dict[str, Any], reference_words: List[Dict[str, A
             return lo - TURN_SLACK_SECONDS <= at <= hi + TURN_SLACK_SECONDS
 
         anchors = {o: r for o, r in anchors.items() if inside_turn(o, r)}
+        anchors = _rematch_turns(ours, ref, anchors, turns, reference_words, typical)
     if len(anchors) < MIN_MATCHED_SHARE * len(words):
         return None
 

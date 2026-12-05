@@ -50,5 +50,12 @@ class AlignTests(unittest.TestCase):
         self.assertEqual(starts(result, 2), [600.0, 600.5])
 
 
+    def test_a_single_turn_takes_the_occurrence_at_its_own_time(self):
+        txt = "Host (10:00)\nThank you so much for coming on.\n"
+        audio = spoken("Thank you so much for coming on.", 5, 0.4) + spoken("Thank you so much for coming on.", 600, 0.4)
+        result = align_to_reference(detect_and_parse(txt), audio)
+        self.assertEqual(starts(result, 7)[0], 600.0)
+
+
 if __name__ == "__main__":
     unittest.main()
