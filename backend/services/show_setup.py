@@ -290,6 +290,42 @@ def _import_image(url: Optional[str], name: str, report: Callable[[str], None]) 
         return None
 
 
+def _edited(path: str, name: str) -> bool:
+    from services.knowledge_base import TEMPLATES_DIR
+
+    shipped = os.path.join(TEMPLATES_DIR, name)
+    try:
+        with open(path, encoding="utf-8") as fh, open(shipped, encoding="utf-8") as tpl:
+            return fh.read().strip() != tpl.read().strip()
+    except OSError:
+        return True
+
+
+def write_knowledge(kb_dir: str, files: dict, report: Callable[[str], None] = print) -> list[str]:
+    """Write the knowledge files setup produced, keeping aside any that were edited.
+
+    Setting a show up again must not cost the corrections somebody made since:
+    a file that differs from the shipped template, even by one filled-in line,
+    is copied to knowledge/.before-setup/<time>/ before it is replaced.
+    """
+    written = []
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup = os.path.join(kb_dir, ".before-setup", stamp)
+    for name, body in files.items():
+        if name not in WRITTEN or not isinstance(body, str) or len(body.strip()) <= 80:
+            continue
+        target = os.path.join(kb_dir, name)
+        if os.path.exists(target) and _edited(target, name):
+            os.makedirs(backup, exist_ok=True)
+            shutil.copy2(target, os.path.join(backup, name))
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write(body.strip() + "\n")
+        written.append(name)
+    if os.path.isdir(backup):
+        report(f"Kept the earlier knowledge files in knowledge/.before-setup/{stamp}")
+    return written
+
+
 def setup_show(show: dict, sources: list[str], report: Callable[[str], None] = print,
                model: Optional[str] = None, timeout: int = 1200) -> dict:
     """Write the active show's knowledge base, logo and look from its links.
@@ -325,27 +361,7 @@ def setup_show(show: dict, sources: list[str], report: Callable[[str], None] = p
     if not isinstance(data, dict) or not data.get("files"):
         raise RuntimeError((result.error if result else "") or "No AI answered with a usable setup.")
 
-    from services.knowledge_base import is_unfilled_template
-
-    written = []
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    for name, body in (data.get("files") or {}).items():
-        if name in WRITTEN and isinstance(body, str) and len(body.strip()) > 80:
-            target = os.path.join(kb_dir, name)
-            # Setting a show up again must not cost the corrections somebody made
-            # since: anything that is no longer the blank template is kept aside.
-            if os.path.exists(target):
-                with open(target, encoding="utf-8") as fh:
-                    existing = fh.read()
-                if not is_unfilled_template(existing, name):
-                    backup = os.path.join(kb_dir, ".before-setup", stamp)
-                    os.makedirs(backup, exist_ok=True)
-                    shutil.copy2(target, os.path.join(backup, name))
-            with open(target, "w", encoding="utf-8") as fh:
-                fh.write(body.strip() + "\n")
-            written.append(name)
-    if os.path.isdir(os.path.join(kb_dir, ".before-setup", stamp)):
-        report(f"Kept the earlier knowledge files in knowledge/.before-setup/{stamp}")
+    written = write_knowledge(kb_dir, data.get("files") or {}, report)
     report(f"Wrote {len(written)} knowledge files")
 
     avatar = next((f.get("avatar") or f.get("artwork") for f in facts if f.get("avatar") or f.get("artwork")), None)
