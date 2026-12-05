@@ -18,7 +18,7 @@ import presets
 class PresetsTests(unittest.TestCase):
     def setUp(self):
         self.tmpdir = tempfile.mkdtemp(prefix="podcli-presets-test-")
-        self._patcher = mock.patch.object(presets, "PRESETS_DIR", self.tmpdir)
+        self._patcher = mock.patch.object(presets, "presets_dir", lambda: self.tmpdir)
         self._patcher.start()
 
     def tearDown(self):
@@ -30,7 +30,7 @@ class PresetsTests(unittest.TestCase):
         self.assertEqual(presets.list_presets(), [])
 
     def test_list_presets_nonexistent_dir(self):
-        with mock.patch.object(presets, "PRESETS_DIR", "/nonexistent/nowhere"):
+        with mock.patch.object(presets, "presets_dir", lambda: "/nonexistent/nowhere"):
             self.assertEqual(presets.list_presets(), [])
 
     def test_save_and_get_round_trip(self):

@@ -11,8 +11,12 @@ import { Label, Paper } from "./materials";
 import { progress, Reveal } from "./reveal";
 import { TakeoverPage } from "./pages";
 import { OVERLAY_KINDS, OverlayCard } from "./overlay";
+import { freeRegion, SAFE_BOTTOM } from "./free-band";
+import type { FaceBand } from "../placement";
 
-export const StyledCards: React.FC<{ cards: Card[]; theme: Theme; topInset?: number }> = ({ cards, theme, topInset = 0 }) => {
+export const StyledCards: React.FC<{
+  cards: Card[]; theme: Theme; topInset?: number; faces?: FaceBand[] | null;
+}> = ({ cards, theme, topInset = 0, faces }) => {
   const frame = useCurrentFrame();
   const { fps, height } = useVideoConfig();
   const card = cardAt(cards.filter((c) => theme.layout[c.kind] === "takeover"), frame / fps);
@@ -23,7 +27,9 @@ export const StyledCards: React.FC<{ cards: Card[]; theme: Theme; topInset?: num
   if (theme.placement === "overlay" && OVERLAY_KINDS.has(card.kind)) {
     return (
       <OverlayCard card={card} theme={theme} s={captionScale(height)} start={start}
-        length={Math.round(card.end * fps) - start} top={(topInset + 12) * captionScale(height)} />
+        length={Math.round(card.end * fps) - start}
+        region={freeRegion(faces, card.start, card.end, height,
+          (topInset + 12) * captionScale(height), height * SAFE_BOTTOM)} />
     );
   }
 

@@ -63,6 +63,14 @@ export function needsDiarizationRetry(
   return cached.diarization_attempted !== true;
 }
 
+/** Mirrors WORD_TIMING_VERSION in backend/services/transcription_whispercpp.py. */
+const WHISPERCPP_TIMING_VERSION = 2;
+
+/** A whisper.cpp transcript whose word times came from an older engine is a miss. */
+function isStaleTiming(t: Pick<TranscriptResult, "engine" | "timing_version">): boolean {
+  return t.engine === "whispercpp" && (t.timing_version ?? 1) < WHISPERCPP_TIMING_VERSION;
+}
+
 export class TranscriptCache {
   private cacheDir: string;
 
@@ -191,7 +199,9 @@ export class TranscriptCache {
       const data = await readFile(cachePath, "utf-8");
 
       // SAFETY: cache files are written only by set() and the Python transcription cache, both in TranscriptResult shape.
-      return JSON.parse(data) as TranscriptResult;
+      const transcript = JSON.parse(data) as TranscriptResult;
+
+      return isStaleTiming(transcript) ? null : transcript;
     } catch {
       return null;
     }

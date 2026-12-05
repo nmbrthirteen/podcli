@@ -85,6 +85,7 @@ const inputProps = getInputProps() as {
     title: string;
     subtitle?: string;
     seconds?: number;
+    start?: number;
     background?: string;
     color?: string;
     accent?: string;

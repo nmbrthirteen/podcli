@@ -128,22 +128,27 @@ def extract_json(text: str) -> Optional[Any]:
     if not text:
         return None
     body = text.strip()
+    # The answer as written first: JSON whose strings carry markdown, like a
+    # knowledge file with an example in a code fence, has fences inside it,
+    # and reading only what sits between the first pair throws the answer away.
+    candidates = [body]
     if "```" in body:
         fenced = re.search(r"```(?:json)?\s*\n?(.*?)\n?\s*```", body, re.DOTALL)
         if fenced:
-            body = fenced.group(1).strip()
-    # By position, not by preference: a top-level array whose first element is
-    # an object would otherwise match "{" at index 1 and return one element of
-    # the list instead of the list.
-    openers = sorted(
-        (body.find(opener), opener) for opener in ("{", "[") if body.find(opener) >= 0
-    )
-    for start, _opener in openers:
-        try:
-            value, _ = json.JSONDecoder().raw_decode(body, start)
-            return value
-        except ValueError:
-            continue
+            candidates.append(fenced.group(1).strip())
+    for candidate in candidates:
+        # By position, not by preference: a top-level array whose first element
+        # is an object would otherwise match "{" at index 1 and return one
+        # element of the list instead of the list.
+        openers = sorted(
+            (candidate.find(opener), opener) for opener in ("{", "[") if candidate.find(opener) >= 0
+        )
+        for start, _opener in openers:
+            try:
+                value, _ = json.JSONDecoder().raw_decode(candidate, start)
+                return value
+            except ValueError:
+                continue
     return None
 
 
@@ -220,7 +225,8 @@ def _run_cloud(purpose: str, instruction: str, system: Optional[str],
 
 
 def _run_cli(cli_path: str, engine: str, prompt: str, prompt_file: str,
-             project_dir: str, timeout: int) -> AIResult:
+             project_dir: str, timeout: int, model: Optional[str] = None,
+             tools: Optional[list[str]] = None) -> AIResult:
     label = ai_cli._engine_label(engine)
     try:
         completed = ai_cli._run_ai_command(
@@ -230,6 +236,8 @@ def _run_cli(cli_path: str, engine: str, prompt: str, prompt_file: str,
             prompt_file=prompt_file,
             project_dir=project_dir,
             timeout=timeout,
+            model=model,
+            tools=tools,
         )
     except Exception as exc:
         timed_out = "timed out" in str(exc).lower() or exc.__class__.__name__ == "TimeoutExpired"
@@ -259,8 +267,13 @@ def generate(
     stable_prefix: Optional[str] = None,
     local_prompt: Optional[str] = None,
     episode_source_hash: Optional[str] = None,
+    model: Optional[str] = None,
+    tools: Optional[list[str]] = None,
 ) -> AIResult:
     """Run one prompt through the first backend that answers.
+
+    model asks the Claude CLI for a specific model ("opus", "claude-opus-5-5");
+    other backends keep their own.
 
     on_attempt is called with a human label ("Claude", "podcli Pro") before each
     attempt so callers can drive progress UI without knowing the chain.
@@ -323,7 +336,7 @@ def generate(
                     result = _run_api(target, text, timeout)
                 else:
                     result = _run_cli(target, engine, text, prompt_file_for(text),
-                                      project_dir, timeout)
+                                      project_dir, timeout, model=model, tools=tools)
             if result.ok and accept:
                 verdict = accept(result.text)
                 if verdict is not True:

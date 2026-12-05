@@ -156,6 +156,14 @@ def find_cached_transcript_path(cache_hash: str, engine: str | None = None) -> s
     return max(candidates, key=os.path.getmtime)
 
 
+def _current(data: dict[str, Any]) -> dict[str, Any] | None:
+    from services.transcription_whispercpp import WORD_TIMING_VERSION
+
+    if data.get("engine") == "whispercpp" and data.get("timing_version", 1) < WORD_TIMING_VERSION:
+        return None
+    return data
+
+
 def load_cached_transcript_for_video(
     video_path: str,
     engine: str | None = None,
@@ -169,13 +177,13 @@ def load_cached_transcript_for_video(
         canonical = transcript_json_path(cache_hash, engine=engine, model=model, language=language)
         if os.path.exists(canonical):
             with open(canonical, encoding="utf-8") as f:
-                return json.load(f)
+                return _current(json.load(f))
         return None
 
     found = find_cached_transcript_path(cache_hash, engine=engine)
     if found:
         with open(found, encoding="utf-8") as f:
-            return json.load(f)
+            return _current(json.load(f))
     # The legacy md5 cache predates the engine split and only ever held
     # whisper-py output, so don't let a whisper.cpp run adopt it under its own
     # namespace.

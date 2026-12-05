@@ -1220,6 +1220,7 @@ app.post("/api/parse-transcript", async (req, res) => {
 
   try {
     const result = await executor.execute<ServerTranscript>("parse_transcript", {
+      file_path,
       raw_text,
       total_duration: total_duration || null,
       time_adjust: time_adjust || 0,
@@ -3175,7 +3176,7 @@ function runPy(scriptAndArgs: string[]): Promise<{ code: number; stdout: string;
   return new Promise((resolve) => {
     // Detached so a timeout kill takes out the whole process group (ffmpeg etc.).
     const proc = spawn(paths.pythonPath, scriptAndArgs, {
-      env: pythonEnv({ PODCLI_HOME: paths.home, PODCLI_DATA: paths.dataDir }),
+      env: pythonEnv({ PODCLI_HOME: paths.home, PODCLI_DATA: paths.dataDir, PODCLI_SHOW: paths.showSlug }),
       detached: process.platform !== "win32",
     });
 

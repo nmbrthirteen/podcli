@@ -259,6 +259,48 @@ def _cached_face_map(video_path: str):
     return _cached_transcript(video_path).get("face_map")
 
 
+def _time_transcript_from_audio(parsed: dict, video_path: str, config: dict, shared_wav) -> dict:
+    """A speaker-turn transcript only knows when each turn starts. Give its words
+    the times a Whisper pass heard them at, so cuts and captions land on the speech."""
+    from services.transcript_align import align_to_reference
+
+    reference = _cached_transcript(video_path)
+    if not reference.get("words"):
+        from services.transcription import transcribe_file
+        from services.transcript_packer import save_cached_transcript_for_video
+
+        print("         Timing the transcript against the audio (one Whisper pass)...")
+        try:
+            reference = transcribe_file(
+                file_path=video_path,
+                model_size=config.get("whisper_model", "small"),
+                engine=os.environ.get("PODCLI_ENGINE") or None,
+                language=config.get("language") or None,
+                enable_diarization=not config.get("no_speakers", False),
+                wav_path=shared_wav.get() if config.get("energy_boost", True) else None,
+            )
+        except (RuntimeError, FileNotFoundError, subprocess.CalledProcessError) as e:
+            print(f"  ! Could not time the transcript against the audio, word times are estimated: {e}", file=sys.stderr)
+            return parsed
+        cache_key = _transcript_cache_key(config.get("whisper_model", "small"))
+        save_cached_transcript_for_video(
+            video_path,
+            reference,
+            engine=reference.get("engine") or cache_key["engine"],
+            model=reference.get("model_size") or cache_key["model_size"],
+            language=config.get("language"),
+        )
+
+    aligned = align_to_reference(parsed, reference["words"])
+    if aligned is None:
+        print("  ! The transcript barely matches the audio, word times are estimated. Is it for this episode?", file=sys.stderr)
+        return parsed
+    if reference.get("face_map") and not aligned.get("face_map"):
+        aligned["face_map"] = reference["face_map"]
+    print(f"         Timed {aligned['aligned_words']} of {len(aligned['words'])} words from the audio")
+    return aligned
+
+
 def _suggestions_session_path(cache_hash: str) -> str:
     return os.path.join(paths["home"], "sessions", f"clips-{cache_hash}.json")
 
@@ -1369,6 +1411,8 @@ def cmd_process(args):
         config["format"] = args.format
     if getattr(args, "profile", None):
         config["profile"] = args.profile
+    if getattr(args, "visuals", False):
+        config["visuals"] = True
     if getattr(args, "name_card", None):
         config["name_card"] = {
             "title": args.name_card,
@@ -1617,11 +1661,13 @@ def cmd_process(args):
             if "error" in parsed:
                 print(f"  Error: {parsed['error']}", file=sys.stderr)
                 sys.exit(1)
+            fmt = parsed.get("format", "speaker")
+            print(f"         Parsed {fmt}: {len(parsed['segments'])} segments, {len(parsed['words'])} words")
+            if fmt == "speaker_timestamp":
+                parsed = _time_transcript_from_audio(parsed, video_path, config, shared_wav)
             words = parsed["words"]
             segments = parsed["segments"]
             result = parsed
-            fmt = parsed.get("format", "speaker")
-            print(f"         Parsed {fmt}: {len(segments)} segments, {len(words)} words")
 
         if not result.get("face_map"):
             cached_face_map = _cached_face_map(video_path)
@@ -2572,6 +2618,14 @@ def _review_clips(clips: list, segments: list, energy_scores: list | None, confi
                 print(f"         No additional suggestions found.")
 
 
+def _brand_theme() -> dict | None:
+    """The show's designed look, when it has one and the run did not ask for another."""
+    from services.show_designer import load_brand_kit
+
+    kit = load_brand_kit() or {}
+    return kit.get("theme")
+
+
 def _render_settings(config: dict) -> dict:
     """The render settings every process path passes to generate_clip, read
     from config at render time so changes made during review reach later clips."""
@@ -2584,7 +2638,7 @@ def _render_settings(config: dict) -> dict:
         "topic": config.get("topic"),
         "progress": config.get("progress"),
         "brand": config.get("brand"),
-        "theme": config.get("style"),
+        "theme": config.get("style") or _brand_theme(),
         "font_family": config.get("font_family"),
         "crop_strategy": config.get("crop_strategy", "face"),
         "layout": config.get("layout", "auto"),
@@ -2597,6 +2651,7 @@ def _render_settings(config: dict) -> dict:
         "bookend_fade": config.get("bookend_fade", 0.0),
         "allow_ass_fallback": config.get("allow_ass_fallback", False),
         "use_ass_captions": config.get("use_ass_captions", False),
+        "visuals": bool(config.get("visuals")),
     }
 
 
@@ -2625,7 +2680,7 @@ def _render_clip_with_recipe(generate_clip, clip: dict, *, config, video_path, w
         result["recipe_path"] = clip_recipe.save(clip_recipe.build(
             video_path=video_path,
             clip={**clip, "hook": hook},
-            settings=settings,
+            settings=clip_recipe.with_planned_visuals(settings, result),
             result=result,
             words_path=clip_recipe.snapshot_words(output_dir, words, face_map),
             quality=os.environ.get("PODCLI_QUALITY"),
@@ -3489,6 +3544,90 @@ def cmd_init_thumbnail(args):
         f"  {gray}While this file exists, podcli auto-generates thumbnails on every clip.{reset}\n"
         f"  {gray}Delete it (or set enabled: false) to disable.{reset}\n"
     )
+
+
+def cmd_show(args):
+    """Create, switch between and set up shows, each with its own knowledge and look."""
+    from services import shows
+
+    action = getattr(args, "show_action", None) or "current"
+    as_json = getattr(args, "json", False)
+
+    def emit(value, text):
+        print(json.dumps(value, ensure_ascii=False) if as_json else text)
+
+    if action == "list":
+        active = paths.get("showSlug")
+        listed = [{**s, "active": s["slug"] == active} for s in shows.all_shows()]
+        emit(listed, "\n".join(f"{'*' if s['active'] else ' '} {s['slug']:<28} {s['name']}" for s in listed)
+             or "No shows yet. Run `podcli show new \"Show name\" --from <link>`.")
+        return
+    if action == "use":
+        from config.paths import NO_SHOW
+
+        shows.use(None if args.slug in (NO_SHOW, "") else args.slug)
+        emit({"active": paths.get("showSlug") or None},
+             f"Active show: {paths.get('showSlug') or 'none'}")
+        return
+    if action == "current":
+        show = shows.current()
+        emit(show, json.dumps(show, indent=2, ensure_ascii=False) if show else "No show is active.")
+        return
+
+    if action == "new":
+        show = shows.create(args.name, args.sources, adopt_current=args.adopt)
+        # The environment outranks the marker, so a PODCLI_SHOW naming another
+        # show would send this one's knowledge and logo into that one.
+        os.environ["PODCLI_SHOW"] = show["slug"]
+        shows.use(show["slug"])
+        print(f"Created {show['name']} ({show['slug']}) and made it the active show", file=sys.stderr)
+    else:
+        show = shows.current()
+        if not show:
+            print("Error: no show is active. `podcli show use <slug>` first.", file=sys.stderr)
+            sys.exit(1)
+    sources = list(dict.fromkeys((args.sources or []) + (show.get("sources") or [] if action == "setup" else [])))
+    if not sources:
+        emit({"show": show, "set_up": False}, "Add links with --from to set the show up from them.")
+        return
+    from services.show_setup import setup_show
+
+    done = setup_show(show, sources, report=lambda line: print(f"  {line}", file=sys.stderr, flush=True),
+                      model=getattr(args, "model", None))
+    emit(done, f"{done['show']['name']} is set up: {len(done['knowledge'])} knowledge files, "
+               f"logo {'saved' if done['logo'] else 'not found'}"
+               + (f"\n  Look: {done['look']}" if done.get("look") else ""))
+
+
+def cmd_brand(args):
+    """Design, show or reset the show's look, the theme every clip draws with."""
+    from services import show_designer
+
+    action = getattr(args, "brand_action", None) or "show"
+    if action == "reset":
+        try:
+            os.remove(show_designer.brand_kit_path())
+            print("Brand kit removed. Clips go back to the default look.")
+        except FileNotFoundError:
+            print("There is no brand kit to remove.")
+        return
+    if action == "design":
+        print("Designing the show's look from its brand notes and logo...")
+        kit = show_designer.design_show(model=getattr(args, "model", None),
+                                        logo_path=getattr(args, "logo", None))
+        if not kit:
+            print("Error: no AI answered with a usable look. Run `podcli ai status`.", file=sys.stderr)
+            sys.exit(1)
+        path = show_designer.save_brand_kit(kit)
+        if kit.get("why"):
+            print(f"  {kit['why']}")
+        print(f"  Saved to {path}")
+        return
+    kit = show_designer.load_brand_kit()
+    if not kit:
+        print("No brand kit yet. Run `podcli brand design`.")
+        return
+    print(json.dumps(kit, indent=2, ensure_ascii=False))
 
 
 def cmd_thumbnail_config(args):
@@ -5435,7 +5574,30 @@ def _add_pair_args(parser) -> None:
     parser.add_argument("--swap", action="store_true", help="Swap the two people's sides (pair layout)")
 
 
+def _take_show_flag(argv: list[str]) -> None:
+    """`--show <slug>` anywhere on the line runs that one command as that show.
+
+    Read before parsing because every subcommand takes it, and paths are already
+    built by the time a parser could hand it over.
+    """
+    for i, arg in enumerate(argv):
+        value = None
+        if arg == "--show" and i + 1 < len(argv):
+            value = argv[i + 1]
+            del argv[i:i + 2]
+        elif arg.startswith("--show="):
+            value = arg.split("=", 1)[1]
+            del argv[i]
+        if value is not None:
+            from config.paths import reload_paths
+
+            os.environ["PODCLI_SHOW"] = value
+            reload_paths()
+            return
+
+
 def main():
+    _take_show_flag(sys.argv)
     parser = argparse.ArgumentParser(
         prog="podcli",
         description="AI-powered podcast clip generator",
@@ -5521,6 +5683,9 @@ def main():
     proc.add_argument("--font-family", dest="font_family",
                       help="The show's own typeface, ahead of the built-in stack")
     proc.add_argument("--outro", help="Outro video (asset name or path)")
+    proc.add_argument("--visuals", action="store_true",
+                      help="Plan each clip's on-screen cards, guest name card and emphasised "
+                           "words with the local AI")
     proc.add_argument("--name-card", dest="name_card",
                       help="Lower third naming the speaker, shown for the first seconds")
     proc.add_argument("--name-card-sub", dest="name_card_sub",
@@ -5824,6 +5989,36 @@ def main():
     tcfg_imp.add_argument("path", help="Source .json path")
     tcfg_sub.add_parser("reset", help="Remove the override and revert to the generic default")
 
+    show_p = sub.add_parser("show", help="Create and switch between shows, and set one up from its links")
+    show_sub = show_p.add_subparsers(dest="show_action")
+    show_new = show_sub.add_parser("new", help="Create a show and set it up from its website, channel, feed or newsletter")
+    show_new.add_argument("name", help="The show's name")
+    show_new.add_argument("--from", dest="sources", action="append", default=[], metavar="URL",
+                          help="A link to read: website, YouTube channel, podcast feed, newsletter. Repeatable")
+    show_new.add_argument("--adopt", action="store_true",
+                          help="Start from the knowledge base, logo and look podcli already has")
+    show_new.add_argument("--model", help="Claude model to ask (default: opus)")
+    show_new.add_argument("--json", action="store_true", help="Write one JSON object to stdout")
+    show_setup_p = show_sub.add_parser("setup", help="Set the active show up again from its links, plus any new ones")
+    show_setup_p.add_argument("--from", dest="sources", action="append", default=[], metavar="URL")
+    show_setup_p.add_argument("--model", help="Claude model to ask (default: opus)")
+    show_setup_p.add_argument("--json", action="store_true")
+    show_list = show_sub.add_parser("list", help="List shows")
+    show_list.add_argument("--json", action="store_true")
+    show_use = show_sub.add_parser("use", help="Make a show the active one (`-` for no show)")
+    show_use.add_argument("slug")
+    show_use.add_argument("--json", action="store_true")
+    show_cur = show_sub.add_parser("current", help="Print the active show")
+    show_cur.add_argument("--json", action="store_true")
+
+    brand_p = sub.add_parser("brand", help="Design the show's look once, for every clip of every episode")
+    brand_sub = brand_p.add_subparsers(dest="brand_action")
+    brand_design = brand_sub.add_parser("design", help="Have the AI design the look from the show's brand notes and logo")
+    brand_design.add_argument("--model", help="Claude model to ask (default: opus)")
+    brand_design.add_argument("--logo", help="Logo to take colours from (default: the default logo asset)")
+    brand_sub.add_parser("show", help="Print the current brand kit")
+    brand_sub.add_parser("reset", help="Remove the brand kit and use the default look")
+
     # ── thumbnail-options (candidate text + frames for the picker) ──
     topt = sub.add_parser("thumbnail-options", help="Emit candidate headline texts and face frames as JSON")
     topt.add_argument("title", help="Clip/episode title to base headlines on")
@@ -6070,6 +6265,10 @@ def main():
         cmd_thumbnails(args)
     elif args.command == "thumbnail-config":
         cmd_thumbnail_config(args)
+    elif args.command == "brand":
+        cmd_brand(args)
+    elif args.command == "show":
+        cmd_show(args)
     elif args.command == "thumbnail-options":
         cmd_thumbnail_options(args)
     elif args.command == "thumbnail-render":

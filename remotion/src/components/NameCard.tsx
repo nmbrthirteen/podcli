@@ -8,8 +8,10 @@ export interface NameCardProps {
   /** Who is speaking, and what they are. One line each. */
   title: string;
   subtitle?: string;
-  /** How long it stays, from the top of the clip. */
+  /** How long it stays, from when it arrives. */
   seconds?: number;
+  /** Seconds into the clip it arrives, so an opening line can have the top of it. */
+  start?: number;
   background?: string;
   color?: string;
   accent?: string;

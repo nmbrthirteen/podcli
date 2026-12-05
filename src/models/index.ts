@@ -84,6 +84,9 @@ export interface TranscriptResult {
   // never diarize (whispercpp, omnilingual) regardless of what was
   // requested, see needsDiarizationRetry in services/transcript-cache.ts.
   diarization_attempted?: boolean;
+  // whisper.cpp word-timing generation, see WORD_TIMING_VERSION in
+  // backend/services/transcription_whispercpp.py.
+  timing_version?: number;
 }
 
 // === Clip Models ===

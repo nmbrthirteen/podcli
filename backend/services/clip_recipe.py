@@ -44,7 +44,19 @@ SETTING_KEYS = (
     "format",
     "allow_ass_fallback",
     "use_ass_captions",
+    "visuals",
+    "cards",
+    "emphasis",
 )
+
+
+def with_planned_visuals(settings: dict, result: dict) -> dict:
+    """The settings to save: what the planner chose, so a re-render draws the same
+    cards instead of asking again and getting different ones."""
+    planned = result.get("planned_visuals")
+    if not planned:
+        return settings
+    return {**settings, **{k: v for k, v in planned.items() if v}, "visuals": False}
 
 CLIP_KEYS = ("start_second", "end_second", "title", "keep_segments", "hook", "quality", "trim_opening")
 
@@ -247,7 +259,7 @@ def render(
     next_recipe = build(
         video_path=recipe["video"],
         clip=clip,
-        settings={**settings, "theme": theme},
+        settings=with_planned_visuals({**settings, "theme": theme}, result),
         result=result,
         words_path=recipe.get("words"),
         quality=recipe.get("quality"),

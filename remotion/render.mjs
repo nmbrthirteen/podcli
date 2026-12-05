@@ -257,6 +257,7 @@ async function main() {
         title: opts["name-card"],
         subtitle: opts["name-card-sub"] || undefined,
         seconds: opts["name-card-seconds"] ? parseFloat(opts["name-card-seconds"]) : undefined,
+        start: opts["name-card-start"] ? parseFloat(opts["name-card-start"]) : undefined,
         accent: opts["name-card-accent"] || undefined,
       }
     : null;
