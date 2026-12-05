@@ -43,5 +43,12 @@ class AlignTests(unittest.TestCase):
         self.assertEqual([round(w["start"], 1) for w in result["words"]], [0.0, 0.5, 1.0, 1.5, 300.0, 300.5, 301.0, 301.5])
 
 
+    def test_a_short_turn_before_a_long_gap_does_not_skew_the_offset(self):
+        txt = "Host (00:00)\nRockets reach orbit faster these days.\n\nHost (10:00)\nTruly remarkable.\n"
+        audio = spoken("Rockets reach orbit faster these days.", 0, 0.58) + spoken("Truly remarkable.", 600, 0.5)
+        result = align_to_reference(detect_and_parse(txt), audio)
+        self.assertEqual(starts(result, 2), [600.0, 600.5])
+
+
 if __name__ == "__main__":
     unittest.main()

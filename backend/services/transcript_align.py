@@ -85,11 +85,26 @@ def _fill(words: List[Dict[str, Any]], timed: List[Optional[tuple]]) -> None:
 
 
 def _turn_bounds(parsed: Dict[str, Any], count: int) -> Optional[List[tuple]]:
-    """Each word's turn as (start, end), from the segments the words were parsed in order from."""
+    """Each word's turn as (turn number, start, end), from the segments the words were parsed in order from."""
     bounds: List[tuple] = []
-    for seg in parsed.get("segments") or []:
-        bounds.extend([(float(seg["start"]), float(seg["end"]))] * len(seg["text"].split()))
+    for n, seg in enumerate(parsed.get("segments") or []):
+        bounds.extend([(n, float(seg["start"]), float(seg["end"]))] * len(seg["text"].split()))
     return bounds if len(bounds) == count else None
+
+
+def _typical_offset(anchors: Dict[int, int], turns: List[tuple], reference_words: List[Dict[str, Any]]) -> float:
+    """How far the audio sits from the transcript's own clock.
+
+    Read from each turn's start, which the transcript states, rather than from
+    guessed word times, which are spread across the gap to the next turn and
+    can sit minutes from the speech after a pause. A file shifted as a whole
+    shows the same offset at every turn; a stray match does not move a median.
+    """
+    first: Dict[int, int] = {}
+    for o in sorted(anchors):
+        first.setdefault(turns[o][0], o)
+    offsets = sorted(float(reference_words[anchors[o]]["start"]) - turns[o][1] for o in first.values())
+    return offsets[len(offsets) // 2]
 
 
 def align_to_reference(parsed: Dict[str, Any], reference_words: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -105,11 +120,10 @@ def align_to_reference(parsed: Dict[str, Any], reference_words: List[Dict[str, A
     anchors = _anchor(ours, ref)
     turns = _turn_bounds(parsed, len(words))
     if anchors and turns:
-        offsets = sorted(float(reference_words[r]["start"]) - float(words[o]["start"]) for o, r in anchors.items())
-        typical = offsets[len(offsets) // 2]
+        typical = _typical_offset(anchors, turns, reference_words)
 
         def inside_turn(o: int, r: int) -> bool:
-            lo, hi = turns[o]
+            _, lo, hi = turns[o]
             at = float(reference_words[r]["start"]) - typical
             return lo - TURN_SLACK_SECONDS <= at <= hi + TURN_SLACK_SECONDS
 
