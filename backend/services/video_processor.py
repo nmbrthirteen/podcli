@@ -273,10 +273,13 @@ def _hold_frames(video_path: str, holds: list[tuple[int, int, int]]) -> bool:
     temp = video_path + ".hold.mp4"
     # Keep the source's own timestamps and timescale. Re-zeroing them moved the
     # video up to half a frame against the audio it was copied alongside.
-    timing = ["-fps_mode", "passthrough", "-enc_time_base:v", "demux"]
+    # A numeric time base rather than "demux": the FFmpeg 6.0 the Linux runtime
+    # ships only parses a ratio, and refuses the whole command otherwise.
+    timing = ["-fps_mode", "passthrough"]
     try:
         stream = next(s for s in get_video_info(video_path)["streams"] if s.get("codec_type") == "video")
-        timing += ["-video_track_timescale", str(stream["time_base"]).split("/", 1)[1]]
+        base = str(stream["time_base"])
+        timing += ["-enc_time_base:v", base, "-video_track_timescale", base.split("/", 1)[1]]
     except Exception:
         pass
     cmd = ["ffmpeg", "-y", "-copyts", "-i", video_path, "-filter_complex", ";".join(parts),

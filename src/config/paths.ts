@@ -1,4 +1,4 @@
-import { join, dirname, resolve, isAbsolute } from "path";
+import { basename, join, dirname, resolve, isAbsolute } from "path";
 import { fileURLToPath } from "url";
 import { existsSync, readFileSync } from "fs";
 
@@ -34,6 +34,8 @@ const home = resolveHome();
 /** Mirrors _resolve_show in backend/config/paths.py. */
 function resolveShow(): string | null {
   let slug = (process.env.PODCLI_SHOW ?? "").trim();
+
+  if (slug === "none") return null;
 
   if (!slug) {
     try {
@@ -97,6 +99,12 @@ export const paths = {
   backendDir,
   homeMarker,
   show: own,
+  /**
+   * The show this process resolved, handed to every backend task so a later
+   * `podcli show use` cannot split one studio session across two shows.
+   * "none" pins the unnamed show the same way.
+   */
+  showSlug: show ? basename(show) : "none",
   dataDir,
   cache: join(dataDir, "cache"),
   transcripts: join(dataDir, "cache", "transcripts"),

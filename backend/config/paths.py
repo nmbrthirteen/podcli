@@ -49,6 +49,10 @@ def _resolve_show(home: Path) -> Path | None:
     a transcript belongs to a file rather than to whichever show cut it.
     """
     slug = os.environ.get("PODCLI_SHOW", "").strip()
+    # "none" is a caller that already decided on no show, so the marker, which
+    # may name one since, is not read.
+    if slug == "none":
+        return None
     if not slug:
         try:
             slug = (home / "active-show").read_text(encoding="utf-8").strip()

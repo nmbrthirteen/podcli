@@ -3176,7 +3176,7 @@ function runPy(scriptAndArgs: string[]): Promise<{ code: number; stdout: string;
   return new Promise((resolve) => {
     // Detached so a timeout kill takes out the whole process group (ffmpeg etc.).
     const proc = spawn(paths.pythonPath, scriptAndArgs, {
-      env: pythonEnv({ PODCLI_HOME: paths.home, PODCLI_DATA: paths.dataDir }),
+      env: pythonEnv({ PODCLI_HOME: paths.home, PODCLI_DATA: paths.dataDir, PODCLI_SHOW: paths.showSlug }),
       detached: process.platform !== "win32",
     });
 

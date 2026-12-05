@@ -3574,6 +3574,9 @@ def cmd_show(args):
 
     if action == "new":
         show = shows.create(args.name, args.sources, adopt_current=args.adopt)
+        # The environment outranks the marker, so a PODCLI_SHOW naming another
+        # show would send this one's knowledge and logo into that one.
+        os.environ["PODCLI_SHOW"] = show["slug"]
         shows.use(show["slug"])
         print(f"Created {show['name']} ({show['slug']}) and made it the active show", file=sys.stderr)
     else:

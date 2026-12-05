@@ -15,7 +15,9 @@ from typing import Optional
 from config.paths import paths
 from services.formats import FORMATS
 
-PRESETS_DIR = os.path.join(paths["show"], "presets")
+def presets_dir() -> str:
+    """Read on each call: `--show` switches the show after this module is imported."""
+    return os.path.join(paths["show"], "presets")
 
 # Back-compat aliases for the vertical format's durations. Source of truth is
 # FORMATS["vertical"]; kept as module-level names because cli.py,
@@ -59,14 +61,14 @@ DEFAULT_PRESET = {
 
 def list_presets() -> list[dict]:
     """List all saved presets."""
-    if not os.path.exists(PRESETS_DIR):
+    if not os.path.exists(presets_dir()):
         return []
 
     presets = []
-    for f in sorted(os.listdir(PRESETS_DIR)):
+    for f in sorted(os.listdir(presets_dir())):
         if f.endswith(".json"):
             name = f[:-5]
-            path = os.path.join(PRESETS_DIR, f)
+            path = os.path.join(presets_dir(), f)
             try:
                 with open(path, "r", encoding="utf-8") as fh:
                     data = json.load(fh)
@@ -78,7 +80,7 @@ def list_presets() -> list[dict]:
 
 def get_preset(name: str) -> dict:
     """Load a preset by name, falling back to defaults for missing keys."""
-    path = os.path.join(PRESETS_DIR, f"{name}.json")
+    path = os.path.join(presets_dir(), f"{name}.json")
     if not os.path.exists(path):
         if name == "default":
             return {**DEFAULT_PRESET}
@@ -94,8 +96,8 @@ def get_preset(name: str) -> dict:
 
 def save_preset(name: str, config: dict) -> str:
     """Save a preset to disk. Saves all provided keys."""
-    os.makedirs(PRESETS_DIR, exist_ok=True)
-    path = os.path.join(PRESETS_DIR, f"{name}.json")
+    os.makedirs(presets_dir(), exist_ok=True)
+    path = os.path.join(presets_dir(), f"{name}.json")
 
     # Save all keys that are provided (not just DEFAULT_PRESET keys)
     to_save = {}
@@ -112,7 +114,7 @@ def save_preset(name: str, config: dict) -> str:
 
 def delete_preset(name: str) -> bool:
     """Delete a preset file."""
-    path = os.path.join(PRESETS_DIR, f"{name}.json")
+    path = os.path.join(presets_dir(), f"{name}.json")
     if os.path.exists(path):
         os.remove(path)
         return True

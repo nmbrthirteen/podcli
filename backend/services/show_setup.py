@@ -12,9 +12,11 @@ a feed); the rest goes to a model that can fetch pages, and what it says comes
 back through the same checks as anything else a model writes.
 """
 import json
+from datetime import datetime
 import os
 import re
 import shutil
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Callable, Optional
@@ -138,6 +140,40 @@ def apple_feed(url: str) -> Optional[str]:
         return None
 
 
+def page_facts(url: str, body: bytes, limit: int = 12000) -> Optional[dict]:
+    """A web page's visible text and the brand hints in its head.
+
+    Sent along with the link so a backend that cannot fetch pages, an API key
+    rather than a CLI, still has the page to read.
+    """
+    html = body.decode("utf-8", errors="replace")
+    if "<html" not in html.lower()[:2000] and "<body" not in html.lower():
+        return None
+
+    def meta(*names: str) -> Optional[str]:
+        for name in names:
+            found = re.search(rf'<meta[^>]+(?:name|property)=["\']{re.escape(name)}["\'][^>]*content=["\']([^"\']+)', html, re.I)
+            if found:
+                return found.group(1)
+        return None
+
+    icon = re.search(r'<link[^>]+rel=["\'][^"\']*icon[^"\']*["\'][^>]*href=["\']([^"\']+)', html, re.I)
+    text = re.sub(r"(?is)<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", html)
+    text = re.sub(r"(?s)<[^>]+>", " ", text)
+    text = re.sub(r"&nbsp;|&#160;", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return {
+        "kind": "page",
+        "url": url,
+        "title": (re.search(r"(?is)<title[^>]*>(.*?)</title>", html) or [None, None])[1],
+        "description": meta("description", "og:description"),
+        "image": meta("og:image", "twitter:image"),
+        "theme_color": meta("theme-color"),
+        "icon": urllib.parse.urljoin(url, icon.group(1)) if icon else None,
+        "text": text[:limit],
+    }
+
+
 def gather(sources: list[str], report: Callable[[str], None]) -> tuple[list[dict], list[str]]:
     """Exact facts for the links that have them, and the links left for the model to read."""
     facts, pages = [], []
@@ -166,6 +202,10 @@ def gather(sources: list[str], report: Callable[[str], None]) -> tuple[list[dict
                 if found:
                     facts.append(found)
                     continue
+            page = page_facts(url, body) if body else None
+            if page:
+                report(f"Reading {url}")
+                facts.append(page)
         pages.append(url)
     return facts, pages
 
@@ -251,12 +291,27 @@ def setup_show(show: dict, sources: list[str], report: Callable[[str], None] = p
     if not isinstance(data, dict) or not data.get("files"):
         raise RuntimeError((result.error if result else "") or "No AI answered with a usable setup.")
 
+    from services.knowledge_base import is_unfilled_template
+
     written = []
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     for name, body in (data.get("files") or {}).items():
         if name in WRITTEN and isinstance(body, str) and len(body.strip()) > 80:
-            with open(os.path.join(kb_dir, name), "w", encoding="utf-8") as fh:
+            target = os.path.join(kb_dir, name)
+            # Setting a show up again must not cost the corrections somebody made
+            # since: anything that is no longer the blank template is kept aside.
+            if os.path.exists(target):
+                with open(target, encoding="utf-8") as fh:
+                    existing = fh.read()
+                if not is_unfilled_template(existing, name):
+                    backup = os.path.join(kb_dir, ".before-setup", stamp)
+                    os.makedirs(backup, exist_ok=True)
+                    shutil.copy2(target, os.path.join(backup, name))
+            with open(target, "w", encoding="utf-8") as fh:
                 fh.write(body.strip() + "\n")
             written.append(name)
+    if os.path.isdir(os.path.join(kb_dir, ".before-setup", stamp)):
+        report(f"Kept the earlier knowledge files in knowledge/.before-setup/{stamp}")
     report(f"Wrote {len(written)} knowledge files")
 
     avatar = next((f.get("avatar") or f.get("artwork") for f in facts if f.get("avatar") or f.get("artwork")), None)

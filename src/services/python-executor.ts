@@ -205,6 +205,7 @@ export class PythonExecutor {
         env: pythonEnv({
           PODCLI_HOME: paths.home,
           PODCLI_DATA: paths.dataDir,
+          PODCLI_SHOW: paths.showSlug,
         }),
       });
 
