@@ -57,5 +57,12 @@ class AlignTests(unittest.TestCase):
         self.assertEqual(starts(result, 7)[0], 600.0)
 
 
+    def test_a_single_turn_said_once_follows_a_shifted_file(self):
+        txt = "Host (00:00)\nRockets reach orbit faster than anyone planned.\n"
+        audio = spoken("Rockets reach orbit faster than anyone planned.", 120, 0.45)
+        result = align_to_reference(detect_and_parse(txt), audio)
+        self.assertEqual(round(result["words"][0]["start"], 1), 120.0)
+
+
 if __name__ == "__main__":
     unittest.main()

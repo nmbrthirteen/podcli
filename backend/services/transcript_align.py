@@ -92,7 +92,24 @@ def _turn_bounds(parsed: Dict[str, Any], count: int) -> Optional[List[tuple]]:
     return bounds if len(bounds) == count else None
 
 
-def _typical_offset(anchors: Dict[int, int], turns: List[tuple], reference_words: List[Dict[str, Any]]) -> float:
+def _said_once(phrase: List[str], ref: List[str]) -> bool:
+    """Whether these words appear together exactly once in the reference."""
+    words = [w for w in phrase if w]
+    spoken = [w for w in ref if w]
+    if not words:
+        return False
+    n = len(words)
+    found = 0
+    for i in range(len(spoken) - n + 1):
+        if spoken[i] == words[0] and spoken[i:i + n] == words:
+            found += 1
+            if found > 1:
+                return False
+    return found == 1
+
+
+def _typical_offset(anchors: Dict[int, int], turns: List[tuple], reference_words: List[Dict[str, Any]],
+                    ours: List[str], ref: List[str]) -> float:
     """How far the audio sits from the transcript's own clock.
 
     Read from each turn's start, which the transcript states, rather than from
@@ -106,10 +123,17 @@ def _typical_offset(anchors: Dict[int, int], turns: List[tuple], reference_words
     offsets = sorted(float(reference_words[anchors[o]]["start"]) - turns[o][1] for o in first.values())
     median = offsets[len(offsets) // 2]
     # One turn cannot tell a shifted file from a phrase said twice, so a shift
-    # needs a second turn that agrees with it; otherwise the transcript's own
-    # clock is taken at its word.
+    # needs a second turn that agrees with it, or a turn whose words occur only
+    # once in the audio, leaving nothing to confuse them with. Otherwise the
+    # transcript's own clock is taken at its word.
     agreeing = sum(1 for offset in offsets if abs(offset - median) <= TURN_SLACK_SECONDS)
-    return median if agreeing >= 2 else 0.0
+    if agreeing >= 2:
+        return median
+    if len(first) == 1:
+        members = [o for o, turn in enumerate(turns) if turn[0] == turns[next(iter(first.values()))][0]]
+        if _said_once(ours[members[0]:members[-1] + 1], ref):
+            return median
+    return 0.0
 
 
 def _rematch_turns(ours: List[str], ref: List[str], anchors: Dict[int, int], turns: List[tuple],
@@ -153,7 +177,7 @@ def align_to_reference(parsed: Dict[str, Any], reference_words: List[Dict[str, A
     anchors = _anchor(ours, ref)
     turns = _turn_bounds(parsed, len(words))
     if anchors and turns:
-        typical = _typical_offset(anchors, turns, reference_words)
+        typical = _typical_offset(anchors, turns, reference_words, ours, ref)
 
         def inside_turn(o: int, r: int) -> bool:
             _, lo, hi = turns[o]
