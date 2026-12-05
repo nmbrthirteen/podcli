@@ -1220,6 +1220,7 @@ app.post("/api/parse-transcript", async (req, res) => {
 
   try {
     const result = await executor.execute<ServerTranscript>("parse_transcript", {
+      file_path,
       raw_text,
       total_duration: total_duration || null,
       time_adjust: time_adjust || 0,

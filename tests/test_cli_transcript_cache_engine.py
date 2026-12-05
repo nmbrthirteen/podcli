@@ -13,6 +13,7 @@ if BACKEND_ROOT not in sys.path:
 import cli
 from services import transcript_packer as tp
 from services import transcription
+from services.transcription_whispercpp import WORD_TIMING_VERSION
 
 
 class NativeInstallCacheRoundTripTests(unittest.TestCase):
@@ -40,7 +41,8 @@ class NativeInstallCacheRoundTripTests(unittest.TestCase):
             os.environ["PODCLI_ENGINE"] = self._saved_engine
 
     def _transcribed(self):
-        return {"engine": "whispercpp", "words": [{"word": "hi", "start": 0.0, "end": 0.2}], "segments": [{"text": "hi"}]}
+        return {"engine": "whispercpp", "timing_version": WORD_TIMING_VERSION,
+                "words": [{"word": "hi", "start": 0.0, "end": 0.2}], "segments": [{"text": "hi"}]}
 
     def test_second_run_hits_the_whispercpp_transcript_the_first_run_saved(self):
         for model in ("base", "small"):

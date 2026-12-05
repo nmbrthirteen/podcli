@@ -389,6 +389,17 @@ def handle_parse_transcript(task_id: str, params: dict):
         emit_result(task_id, "error", error=result["error"])
         return
 
+    # Only a transcript already cached for this video is used: a full Whisper
+    # pass is too slow for this call, and `podcli process` runs one instead.
+    file_path = params.get("file_path")
+    if file_path and os.path.exists(file_path) and result.get("format") == "speaker_timestamp":
+        from services.transcript_align import align_to_reference
+        from services.transcript_packer import load_cached_transcript_for_video
+        from services.transcription import resolve_engine_info
+
+        cached = load_cached_transcript_for_video(file_path, engine=resolve_engine_info(None)["engine"]) or {}
+        result = align_to_reference(result, cached.get("words") or []) or result
+
     # Apply word corrections (proper nouns, brand names)
     apply_corrections(result.get("words", []), result.get("segments", []))
 

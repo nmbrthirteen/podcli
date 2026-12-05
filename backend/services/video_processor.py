@@ -8,8 +8,10 @@ audio normalization, and final encoding.
 import os
 import re
 import subprocess
+import bisect
 import json
 import math
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
@@ -214,53 +216,170 @@ def _run_step_crop_x_expr(runs: list, crop_x_for) -> str:
     return expr
 
 
-def _replace_layout_flash_frames(video_path: str, cut_times: list[float], duration: float) -> bool:
+def _replace_layout_flash_frames(video_path: str, cut_times: list[float]) -> bool:
     """Replace the first frame at mixed-layout cuts with the prior clean frame.
 
     Some Riverside switches briefly expose an empty tile.  This post-pass is
     deliberately video-only: the clone occupies the same frame slot, so audio
     and caption timing remain untouched.
     """
-    if not cut_times:
-        return True
-    try:
-        info = get_video_info(video_path)
-        stream = next(s for s in info["streams"] if s.get("codec_type") == "video")
-        num, den = str(stream.get("r_frame_rate", "24/1")).split("/", 1)
-        frame = float(den) / float(num)
-    except Exception:
-        frame = 1 / 24
-    cuts = sorted({round(float(t), 3) for t in cut_times if frame < t < duration - frame})
-    if not cuts:
-        return True
+    times = _frame_times(video_path)
+    if not times:
+        return not cut_times
+    holds = []
+    for t in sorted(cut_times):
+        # The first frame at or after the cut, with a millisecond of slack for
+        # a cut rounded to the timestamp of the frame it belongs to.
+        k = bisect.bisect_left(times, float(t) - 0.001)
+        if 0 < k < len(times) - 1:
+            holds.append((k, k + 1, k + 1))
+    return _hold_frames(video_path, holds)
 
-    split_labels = "".join(f"[s{i}]" for i in range(len(cuts) + 1))
-    parts, labels, cursor = [f"[0:v]split={len(cuts) + 1}{split_labels}"], [], 0.0
-    for i, cut in enumerate(cuts):
-        end = max(cursor + 0.001, cut - 0.001)
-        label = f"g{i}"
-        parts.append(
-            f"[s{i}]trim=start={cursor:.3f}:end={end:.3f},setpts=PTS-STARTPTS,"
-            f"tpad=stop_mode=clone:stop_duration={frame:.3f}[{label}]"
-        )
-        labels.append(f"[{label}]")
-        # Start just before the first stable frame after the discarded one.
-        # A rounded timestamp at cut + frame can skip that stable frame too,
-        # shortening video by one frame at every guarded transition.
-        cursor = min(duration, cut + frame - 0.002)
-    last = f"g{len(cuts)}"
-    parts.append(f"[s{len(cuts)}]trim=start={cursor:.3f}:end={duration:.3f},setpts=PTS-STARTPTS[{last}]")
-    labels.append(f"[{last}]")
-    parts.append("".join(labels) + f"concat=n={len(labels)}:v=1:a=0[v]")
-    temp = video_path + ".layout-guard.mp4"
-    cmd = ["ffmpeg", "-y", "-i", video_path, "-filter_complex", ";".join(parts),
-           "-map", "[v]", "-map", "0:a?", *intermediate_x264_flags(), "-pix_fmt", "yuv420p",
-           "-c:a", "copy", "-t", f"{duration:.3f}", "-movflags", "+faststart", temp]
+
+def _frame_times(video_path: str) -> list[float]:
+    """Presentation times of every video frame, counted from the first one."""
+    try:
+        r = proc_run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                      "-show_entries", "packet=pts_time", "-of", "csv=p=0", video_path],
+                     timeout=_FFMPEG_TIMEOUT, check=False)
+    except Exception:
+        return []
+    pts = sorted(float(x) for x in (r.stdout or "").split() if x.strip() not in ("", "N/A"))
+    return [t - pts[0] for t in pts] if pts else []
+
+
+def _hold_frames(video_path: str, holds: list[tuple[int, int, int]]) -> bool:
+    """Replace frames in place with a still of a neighbouring frame.
+
+    Each hold is (first, clean, mid) in frame numbers: frames first..mid-1
+    become a copy of frame first-1, and mid..clean-1 a copy of frame clean.
+    freezeframes swaps pixels and leaves every timestamp alone, so audio and
+    captions keep their timing. Cutting the video apart and padding the pieces
+    back together did not: the joins dropped frames and the video ran early.
+    """
+    freezes = []
+    for first, clean, mid in holds:
+        if mid > first:
+            freezes.append((first, mid - 1, first - 1))
+        if clean > mid:
+            freezes.append((mid, clean - 1, clean))
+    if not freezes:
+        return True
+    parts, current = [], "[0:v]"
+    for i, (first, last, replace) in enumerate(freezes):
+        parts.append(f"{current}split[a{i}][b{i}];[a{i}][b{i}]freezeframes="
+                     f"first={first}:last={last}:replace={replace}[f{i}]")
+        current = f"[f{i}]"
+    temp = video_path + ".hold.mp4"
+    # Keep the source's own timestamps and timescale. Re-zeroing them moved the
+    # video up to half a frame against the audio it was copied alongside.
+    timing = ["-fps_mode", "passthrough", "-enc_time_base:v", "demux"]
+    try:
+        stream = next(s for s in get_video_info(video_path)["streams"] if s.get("codec_type") == "video")
+        timing += ["-video_track_timescale", str(stream["time_base"]).split("/", 1)[1]]
+    except Exception:
+        pass
+    cmd = ["ffmpeg", "-y", "-copyts", "-i", video_path, "-filter_complex", ";".join(parts),
+           "-map", current, "-map", "0:a?", *intermediate_x264_flags(), "-pix_fmt", "yuv420p",
+           *timing, "-c:a", "copy", "-movflags", "+faststart", temp]
     result = proc_run(cmd, timeout=_FFMPEG_TIMEOUT, check=False)
     if result.returncode != 0 or not os.path.exists(temp):
         return False
     os.replace(temp, video_path)
     return True
+
+
+def _source_dissolves(input_path: str) -> list[tuple[float, float]]:
+    """Spans where the source cross-dissolves from one shot to another.
+
+    Each span is (first blended frame, first clean frame after it), in seconds
+    from the first frame. A crop through those frames shows two faces at once,
+    which no cut of ours can hide. A talking head moves the picture in
+    single-frame spikes; a dissolve is a run of frames that each sit on the
+    straight line between the shot before and the shot after, so that is what
+    is tested.
+    """
+    try:
+        import numpy as np
+    except ImportError:
+        return []
+    times = _frame_times(input_path)
+    w, h = 64, 36
+    with tempfile.TemporaryDirectory(prefix="podcli_dissolve_") as tmp:
+        out = os.path.join(tmp, "frames.gray")
+        try:
+            proc_run(["ffmpeg", "-y", "-v", "error", "-i", input_path,
+                      "-vf", f"scale={w}:{h},format=gray", "-fps_mode", "passthrough",
+                      "-f", "rawvideo", out],
+                     timeout=_FFMPEG_TIMEOUT, check=False)
+        except Exception:
+            return []
+        data = np.fromfile(out, dtype=np.uint8) if os.path.exists(out) else np.zeros(0, np.uint8)
+    count = min(len(data) // (w * h), len(times))
+    if count < 3:
+        return []
+    frames = data[: count * w * h].reshape(-1, h, w).astype(np.float32)
+    diffs = np.abs(np.diff(frames, axis=0)).mean(axis=(1, 2))
+
+    longest = max(4, round(0.8 * len(times) / max(times[-1], 1e-6)))
+    spans = []
+    i = 0
+    while i < len(diffs):
+        if diffs[i] < 2.0:
+            i += 1
+            continue
+        j = i
+        while j < len(diffs) and diffs[j] >= 2.0:
+            j += 1
+        # diffs[i:j] are the changes into frames i+1..j: frame i is the last of
+        # the old shot and frame j the first of the new one.
+        if 3 <= j - i <= longest and diffs[i:j].max() >= 6.0:
+            before, after = frames[i], frames[j]
+            change = after - before
+            total = float(np.abs(change).mean())
+            energy = float((change * change).sum())
+            if total >= 8.0 and energy > 0:
+                alphas, blended = [], True
+                for m in range(i + 1, j):
+                    alpha = float(((frames[m] - before) * change).sum() / energy)
+                    residual = float(np.abs(frames[m] - (before + alpha * change)).mean())
+                    if residual > 0.35 * total or not -0.1 <= alpha <= 1.1:
+                        blended = False
+                        break
+                    alphas.append(alpha)
+                # A hard cut followed by motion also sits near the line, but every
+                # frame of it is already the new shot. A dissolve passes through
+                # real mixtures on its way from one end to the other.
+                mixed = sum(1 for a in alphas if 0.15 <= a <= 0.85)
+                if (blended and mixed >= 2 and alphas[0] < 0.5 < alphas[-1]
+                        and all(b >= a - 0.1 for a, b in zip(alphas, alphas[1:]))):
+                    # The first and last few percent of the fade move the picture
+                    # less than a talking head does, but still show a faint ghost.
+                    tail = max(0.8, 0.1 * float(diffs[i:j].max()))
+                    first, clean = i, j
+                    while first > 0 and diffs[first - 1] >= tail and diffs[first - 1] <= diffs[first]:
+                        first -= 1
+                    while clean < len(diffs) and diffs[clean] >= tail and diffs[clean] <= diffs[clean - 1]:
+                        clean += 1
+                    spans.append((times[first + 1], times[clean]))
+        i = j
+    return spans
+
+
+def _hold_through_dissolves(video_path: str, spans: list[tuple[float, float]]) -> bool:
+    """Turn each source dissolve into a cut: hold the last clean frame of the old
+    shot up to the dissolve's midpoint, then the first clean frame of the new one.
+    """
+    times = _frame_times(video_path)
+    if not times:
+        return not spans
+    holds = []
+    for start, end in spans:
+        first = bisect.bisect_left(times, start - 0.001)
+        clean = bisect.bisect_left(times, end - 0.001)
+        if 0 < first < clean < len(times):
+            holds.append((first, clean, (first + clean) // 2))
+    return _hold_frames(video_path, holds)
 
 
 def crop_to_vertical(
@@ -1820,13 +1939,23 @@ def _track_and_crop_inner(
                         merged_runs.append(r)
                 runs = merged_runs
             cuts[:] = [r[0] for r in runs[1:]]
+            dissolves = _source_dissolves(input_path)
+            dissolve_cuts = [(start + end) / 2 for start, end in dissolves]
+            if dissolves:
+                log_event("crop", "source_dissolves", count=len(dissolves),
+                          at=",".join(f"{t:.2f}" for t in dissolve_cuts))
+
+            def hold_dissolves(path: Optional[str]) -> Optional[str]:
+                if path and not _hold_through_dissolves(path, dissolves):
+                    log_event("crop", "dissolve_hold_failed", level="warn")
+                return path
 
             if len(runs) <= 1:
                 # Single layout: static crop, no transitions needed
                 crop_x = _crop_for(runs[0][2]) if runs else max(0, (width - crop_w) // 2)
                 x_expr = _look_room_x(str(crop_x), [(0.0, crop_x)], detections, crop_w, width)
                 vf = f"crop={crop_w}:{crop_h}:{x_expr}:{crop_y},{_scale(target_w, target_h, input_path)}"
-                return _run_ffmpeg_with_fallback(
+                return hold_dissolves(_run_ffmpeg_with_fallback(
                     intermediate=True,
                     cmd_parts_before_enc=["ffmpeg", "-y", "-i", input_path, "-vf", vf],
                     cmd_parts_after_enc=[
@@ -1834,7 +1963,7 @@ def _track_and_crop_inner(
                         "-movflags", "+faststart",
                     ],
                     output_path=output_path, label="crop_mixed_static",
-                )
+                ))
 
             # A dissolve needs a window where both framings hold the
             # speaker, and a layout change leaves none: the pad below runs this
@@ -1853,7 +1982,10 @@ def _track_and_crop_inner(
                 widest = max(abs(runs[i + 1][2] - runs[i][2])
                              for i in range(len(runs) - 1))
                 source_cuts = _source_cut_times(input_path)
-                snapped = _snap_runs_to_source_cuts(runs, source_cuts)
+                # A dissolve has no frame where ffmpeg's scene score jumps, so
+                # its midpoint stands in for the cut: the held frames on either
+                # side then sit under the crop of their own layout.
+                snapped = _snap_runs_to_source_cuts(runs, sorted(source_cuts + dissolve_cuts))
                 cuts[:] = [r[0] for r in snapped[1:]]
                 moved = sum(1 for a, b in zip(runs, snapped) if abs(a[1] - b[1]) > 0.001)
                 followed = _follow_within_runs(
@@ -1889,9 +2021,9 @@ def _track_and_crop_inner(
                         snapped[i][1] for i in range(len(snapped) - 1)
                         if abs(snapped[i][1] - runs[i][1]) > 0.001
                     ]
-                    if not _replace_layout_flash_frames(stepped, guard_cuts, duration):
+                    if not _replace_layout_flash_frames(stepped, guard_cuts):
                         log_event("crop", "layout_flash_guard_failed", level="warn")
-                    return stepped
+                    return hold_dissolves(stepped)
                 log_event("crop", "fallback", reason="mixed_steps_failed",
                           to="dissolve")
                 cuts[:] = [r[0] for r in runs[1:]]

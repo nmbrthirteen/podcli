@@ -21,6 +21,12 @@ from services.non_speech import split_non_speech
 # "[Laughter]" are real output and go through split_non_speech instead.
 _SPECIAL = re.compile(r"^\[_.*\]$")
 
+# Bumped whenever word times change for the same audio. A cached transcript
+# from an older engine is transcribed again: one made in November put words
+# after a pause up to 1.4 s early, and every clip cut from it drifted.
+# Mirrored in src/services/transcript-cache.ts.
+WORD_TIMING_VERSION = 2
+
 # Floor for a word's length when its token offsets give none.
 _MIN_WORD_SECONDS = 0.08
 
@@ -420,6 +426,7 @@ def transcribe_file(
             "segments": segments,
             "words": words,
             "non_speech": non_speech,
+            "timing_version": WORD_TIMING_VERSION,
             "duration": segments[-1]["end"] if segments else 0.0,
             # whisper-cli reports the language it actually detected under
             # "result"; "params" only echoes back what we passed in ("auto"

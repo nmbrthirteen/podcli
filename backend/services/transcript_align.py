@@ -1,0 +1,137 @@
+"""Time an imported transcript's words against a transcription of the same audio.
+
+A speaker-turn transcript only says when each turn starts, so its word times
+are guesses spread evenly across the turn and drift by seconds inside a long
+answer. Matching its words to a Whisper pass over the audio gives each word
+the time it was actually spoken while keeping the transcript's own wording
+and speaker labels.
+"""
+import difflib
+import re
+from typing import Any, Dict, List, Optional
+
+# Below this share of matched words the transcript is probably not of this
+# audio (wrong file, different language), and its own estimates are safer.
+MIN_MATCHED_SHARE = 0.5
+
+_NON_WORD = re.compile(r"[^\w]+", re.UNICODE)
+
+
+def _norm(word: str) -> str:
+    return _NON_WORD.sub("", word.lower())
+
+
+def _match(ours: List[str], ref: List[str], ours_lo: int, ref_lo: int,
+           anchors: Dict[int, int], autojunk: bool) -> None:
+    matcher = difflib.SequenceMatcher(None, ref, ours, autojunk=autojunk)
+    for a, b, size in matcher.get_matching_blocks():
+        for k in range(size):
+            if ours[b + k]:
+                anchors[ours_lo + b + k] = ref_lo + a + k
+
+
+def _anchor(ours: List[str], ref: List[str]) -> Dict[int, int]:
+    """Map our word index to the reference word index it was matched to."""
+    anchors: Dict[int, int] = {}
+    # autojunk keeps a full episode fast but leaves common words like "the"
+    # unmatched, so each gap between anchors is matched again on its own.
+    _match(ours, ref, 0, 0, anchors, autojunk=True)
+    pairs = sorted(anchors.items())
+    bounds = [(-1, -1)] + pairs + [(len(ours), len(ref))]
+    for (o0, r0), (o1, r1) in zip(bounds, bounds[1:]):
+        if o1 - o0 > 1 and r1 - r0 > 1:
+            _match(ours[o0 + 1:o1], ref[r0 + 1:r1], o0 + 1, r0 + 1, anchors, autojunk=False)
+    return anchors
+
+
+def _fill(words: List[Dict[str, Any]], timed: List[Optional[tuple]]) -> None:
+    """Place each unmatched run of words inside the real gap around it, by length."""
+    n = len(words)
+    i = 0
+    while i < n:
+        if timed[i] is not None:
+            i += 1
+            continue
+        j = i
+        while j < n and timed[j] is None:
+            j += 1
+        left = timed[i - 1] if i > 0 else None
+        right = timed[j] if j < n else None
+        if left and right:
+            lo, hi = left[1], max(left[1], right[0])
+        elif right:
+            shift = right[0] - words[j]["start"]
+            lo = max(0.0, words[i]["start"] + shift)
+            hi = max(lo, right[0])
+        elif left:
+            shift = left[1] - words[i - 1]["end"]
+            lo = left[1]
+            hi = max(lo, words[j - 1]["end"] + shift)
+        else:
+            return
+        weights = [max(len(_norm(w["word"])), 1) for w in words[i:j]]
+        total = float(sum(weights))
+        t = lo
+        for k, weight in zip(range(i, j), weights):
+            span = (hi - lo) * weight / total
+            timed[k] = (t, t + span)
+            t += span
+        i = j
+
+
+def align_to_reference(parsed: Dict[str, Any], reference_words: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Return parsed with word, segment and speaker times taken from reference_words.
+
+    None when too few words match for the result to be trusted.
+    """
+    words = parsed.get("words") or []
+    if not words or not reference_words:
+        return None
+    ours = [_norm(w["word"]) for w in words]
+    ref = [_norm(w["word"]) for w in reference_words]
+    anchors = _anchor(ours, ref)
+    if len(anchors) < MIN_MATCHED_SHARE * len(words):
+        return None
+
+    timed: List[Optional[tuple]] = [None] * len(words)
+    for o, r in anchors.items():
+        rw = reference_words[r]
+        timed[o] = (float(rw["start"]), float(rw["end"]))
+    _fill(words, timed)
+
+    aligned_words = []
+    floor = 0.0
+    for w, (start, end) in zip(words, timed):
+        start = max(start, floor)
+        end = max(end, start)
+        floor = start
+        aligned_words.append({**w, "start": round(start, 3), "end": round(end, 3)})
+
+    segments = []
+    cursor = 0
+    for seg in parsed.get("segments") or []:
+        count = len(seg["text"].split())
+        span = aligned_words[cursor:cursor + count]
+        cursor += count
+        if not span:
+            continue
+        segments.append({**seg, "start": span[0]["start"], "end": span[-1]["end"]})
+
+    speaker_times: Dict[str, float] = {}
+    for seg in segments:
+        speaker_times[seg["speaker"]] = speaker_times.get(seg["speaker"], 0.0) + seg["end"] - seg["start"]
+    speakers = [
+        {**s, "total_time": round(speaker_times.get(s["label"], 0.0), 2)}
+        for s in parsed.get("speakers") or []
+    ]
+
+    return {
+        **parsed,
+        "words": aligned_words,
+        "segments": segments,
+        "speakers": speakers,
+        "speaker_segments": [
+            {"speaker": s["speaker"], "start": s["start"], "end": s["end"]} for s in segments
+        ],
+        "aligned_words": len(anchors),
+    }

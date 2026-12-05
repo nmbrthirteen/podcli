@@ -6,6 +6,7 @@ import type { Theme } from "./theme";
 import { Label, Paper } from "./materials";
 import { progress, Reveal, RevealText, roleFrames } from "./reveal";
 import { Bar, EXIT_FRAMES, paced, planner, tempo } from "./pages";
+import type { Region } from "./free-band";
 
 export const OVERLAY_KINDS = new Set<Card["kind"]>([
   "stat", "headline", "entity", "bullets", "quote", "compare", "change", "share",
@@ -245,9 +246,59 @@ const Body: React.FC<{ card: Card; theme: Theme; s: number; f: number; fps: numb
   return null;
 };
 
+const tint = (hex: string, alpha: number): string => {
+  const h = hex.replace("#", "");
+  const full = h.length === 3 ? h.split("").map((c) => c + c).join("") : h.slice(0, 6);
+  const n = parseInt(full, 16);
+
+  return Number.isNaN(n) ? `rgba(0,0,0,${alpha})` : `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${alpha})`;
+};
+
+/**
+ * What the card sits on.
+ *
+ * The overlay is rendered on its own and laid over the video afterwards, so
+ * nothing here can see the footage behind it: glass is a tint and a rim, not a
+ * blur. Type with no surface carries its own shadow, which is what keeps it
+ * legible over a white shirt and a dark bookshelf alike.
+ */
+const Surface: React.FC<{ theme: Theme; s: number; children: React.ReactNode }> = ({ theme, s, children }) => {
+  const radius = (theme.radius ?? 0) * s;
+
+  if (theme.surface === "paper") {
+    return <Paper theme={theme} seed={90} color={theme.color.sheet} scale={s}>{children}</Paper>;
+  }
+
+  if (theme.surface === "glass") {
+    return (
+      <div style={{
+        backgroundColor: tint(theme.color.sheet, 0.5), borderRadius: radius,
+        border: `${2 * s}px solid rgba(255,255,255,0.22)`,
+        boxShadow: `0 ${12 * s}px ${40 * s}px rgba(0,0,0,0.28)`,
+      }}>{children}</div>
+    );
+  }
+
+  if (theme.surface === "tag") {
+    return (
+      <div style={{
+        backgroundColor: theme.color.sheet, borderRadius: radius,
+        boxShadow: `0 ${8 * s}px ${22 * s}px rgba(0,0,0,${0.18 + theme.shadow})`,
+        transform: `rotate(${-theme.tilt}deg)`,
+      }}>{children}</div>
+    );
+  }
+
+  return (
+    <div style={{ filter: `drop-shadow(0 ${3 * s}px ${12 * s}px rgba(0,0,0,0.6)) drop-shadow(0 ${1 * s}px ${2 * s}px rgba(0,0,0,0.5))` }}>
+      {children}
+    </div>
+  );
+};
+
 export const OverlayCard: React.FC<{
-  card: Card; theme: Theme; s: number; start: number; length: number; top: number;
-}> = ({ card, theme, s, start, length, top }) => {
+  card: Card; theme: Theme; s: number; start: number; length: number; region: Region;
+}> = ({ card, theme, s, start, length, region }) => {
   const fitted = paced(theme, card, length);
   const k = tempo(fitted, card, length);
   const f = Math.floor((useCurrentFrame() - start) * k);
@@ -258,24 +309,22 @@ export const OverlayCard: React.FC<{
   });
 
   const panelIn = progress(fitted.motion, f, 0, 6);
-  const paper = fitted.surface === "paper";
-
-  const inner = (
-    <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 16 * s, padding: `${34 * s}px ${44 * s}px ${40 * s}px` }}>
-      <Body card={card} theme={fitted} s={s} f={f} fps={fps} />
-    </div>
-  );
+  const bare = fitted.surface === "none";
 
   return (
     <div style={{
-      position: "absolute", left: 48 * s, right: 48 * s, top, opacity: out * panelIn,
-      transform: `translateY(${(1 - panelIn) * -24 * s}px)`,
+      position: "absolute", left: 48 * s, right: 48 * s, top: region.top, height: region.bottom - region.top,
+      display: "flex", flexDirection: "column", justifyContent: region.align === "center" ? "center" : "flex-end",
+      opacity: out * panelIn, transform: `translateY(${(1 - panelIn) * 24 * s}px)`,
     }}>
-      {paper ? (
-        <Paper theme={fitted} seed={90} color={fitted.color.sheet} scale={s}>{inner}</Paper>
-      ) : (
-        <div style={{ backgroundColor: fitted.color.ground }}>{inner}</div>
-      )}
+      <Surface theme={fitted} s={s}>
+        <div style={{
+          display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 16 * s,
+          padding: bare ? `${12 * s}px ${8 * s}px` : `${34 * s}px ${44 * s}px ${40 * s}px`,
+        }}>
+          <Body card={card} theme={fitted} s={s} f={f} fps={fps} />
+        </div>
+      </Surface>
     </div>
   );
 };

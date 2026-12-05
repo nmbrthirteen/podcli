@@ -17,7 +17,7 @@ from typing import Optional, Callable
 
 from utils.proc import run as proc_run, ProcError
 from utils.text import safe_filename
-from utils.log import timed, warn as log_warn
+from utils.log import log_event, timed, warn as log_warn
 from config.paths import paths
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -500,6 +500,74 @@ def _render_transition_autofix_passes(
 DESIGNED_CUT_TOLERANCE = 0.3
 
 
+def _planned_visuals(
+    words: list[dict],
+    time_offset: float,
+    duration: float,
+    cards: Optional[list],
+    name_card: Optional[dict],
+    allow_name_card: bool,
+    title: Optional[str] = None,
+    progress_callback: Optional[Callable[[int, str], None]] = None,
+) -> Optional[dict]:
+    """Ask the planner what this clip shows besides the speaker.
+
+    Returns the cards, name card and emphasised word indices to render, or None
+    when no planner answered and the clip renders as it would have without one.
+    Whatever the caller already set wins: cards or a name card somebody chose by
+    hand are never replaced by a guess.
+    """
+    from services.visual_planner import plan_visuals
+
+    if progress_callback:
+        progress_callback(55, "Planning on-screen visuals")
+    on_clock = [{**w, "start": w["start"] - time_offset, "end": w["end"] - time_offset} for w in words]
+    try:
+        plan = plan_visuals(on_clock, duration, title=title)
+    except Exception as exc:
+        log_event("visuals", "plan_failed", level="warn", error=f"{type(exc).__name__}: {exc}")
+        plan = None
+    if not plan:
+        return None
+    log_event("visuals", "planned", cards=len(plan["cards"]), emphasis=len(plan["emphasis"]),
+              guest=bool(plan["guest"]), beats=len(plan["beats"]))
+    guest = plan["guest"]
+    if not (name_card and name_card.get("title")) and guest and allow_name_card:
+        name_card = {"title": guest["name"], "subtitle": guest.get("title")}
+        opener = next((c for c in plan["cards"] if c["start"] == 0), None)
+        if opener:
+            name_card["start"] = opener["end"]
+    planned = plan["cards"]
+    if name_card and name_card.get("title"):
+        # Cards stand aside while the name card is up, so one planned under it
+        # would flash on for the last second of its window. Leave the time to
+        # the name.
+        shown_from = name_card.get("start") or 0
+        shown_to = shown_from + (name_card.get("seconds") or 3)
+        planned = [c for c in planned if c["end"] <= shown_from or c["start"] >= shown_to]
+    return {"cards": cards or planned or None, "name_card": name_card, "emphasis": plan["emphasis"]}
+
+
+def _burned_logo_cover(video_path: str, spec) -> Optional[str]:
+    """Cover a logo burned into a corner of the source before a narrower crop
+    slices it. Never fails a render: a clip with the logo is better than none."""
+    try:
+        from services.source_logo import burned_logo, cover_filter
+        from services.video_processor import get_dimensions
+
+        box = burned_logo(video_path)
+        if not box:
+            return None
+        width, height = get_dimensions(video_path)
+        if width / height <= spec.width / spec.height + 0.01:
+            return None
+        log_event("render", "burned_logo_covered", box=box)
+        return cover_filter(box, width, height)
+    except Exception as exc:
+        log_event("render", "burned_logo_check_failed", level="warn", error=f"{type(exc).__name__}: {exc}")
+        return None
+
+
 def _designed_cuts(cards: Optional[list], offset: float = 0.0) -> list[float]:
     times: list[float] = []
     for card in cards or []:
@@ -953,6 +1021,8 @@ def _render_with_remotion(
         # which keeps it, chunked the same words differently.
         if w.get("speaker") is not None:
             adjusted["speaker"] = w["speaker"]
+        if w.get("emphasis"):
+            adjusted["emphasis"] = True
         adjusted_words.append(adjusted)
 
     # Where the faces are over time, so each caption group can sit clear of
@@ -1001,6 +1071,8 @@ def _render_with_remotion(
                 cmd.extend(["--name-card-sub", str(name_card["subtitle"])])
             if name_card.get("seconds"):
                 cmd.extend(["--name-card-seconds", str(name_card["seconds"])])
+            if name_card.get("start"):
+                cmd.extend(["--name-card-start", str(name_card["start"])])
             if name_card.get("accent"):
                 cmd.extend(["--name-card-accent", str(name_card["accent"])])
         if motion:
@@ -1302,6 +1374,8 @@ def generate_clip(
     write_subtitles: Optional[bool] = None,
     layout: str = "auto",
     progress_callback: Optional[Callable[[int, str], None]] = None,
+    visuals: bool = False,
+    emphasis: Optional[list[int]] = None,
 ) -> dict:
     """
     Generate a complete short-form video clip.
@@ -1441,11 +1515,12 @@ def generate_clip(
 
         segment_path = os.path.join(work_dir, "segment.mp4")
         part_durations: Optional[list[float]] = None
+        cover = _burned_logo_cover(video_path, spec) if spec.reframe else None
         with timed("render", "cut", segments=len(play_ranges) if play_ranges else 1):
             if play_ranges:
-                _, part_durations = cut_multi_segment(video_path, segment_path, play_ranges)
+                _, part_durations = cut_multi_segment(video_path, segment_path, play_ranges, cover)
             else:
-                cut_segment(video_path, segment_path, start_second, end_second)
+                cut_segment(video_path, segment_path, start_second, end_second, cover)
 
         # A tag that arrived as "[", "Laughter", "]" is only recognisable
         # whole, so it comes out before a range filter can cut it in half.
@@ -1560,6 +1635,7 @@ def generate_clip(
         # Default so the sidecar/clean-variant step below has something to
         # check even when neither branch below runs (no transcript, no overlay).
         clip_words = []
+        planned = None
         if not captions and wants_overlay:
             print("  drawing the overlay without captions", flush=True)
 
@@ -1588,6 +1664,19 @@ def generate_clip(
             # Clean filler words
             if clean_caption_words:
                 clip_words = _clean_transcript_words(clip_words)
+
+            if visuals and clip_words:
+                planned = _planned_visuals(
+                    clip_words, caption_time_offset, duration, cards, name_card,
+                    allow_name_card=not use_ass_captions, title=title,
+                    progress_callback=progress_callback,
+                )
+                if planned:
+                    cards, name_card, emphasis = planned["cards"], planned["name_card"], planned["emphasis"]
+                    wants_overlay = wants_overlay or bool(cards) or bool(name_card)
+            if emphasis and clip_words:
+                marked = set(emphasis)
+                clip_words = [{**w, "emphasis": True} if i in marked else w for i, w in enumerate(clip_words)]
 
             if not clip_words:
                 caption_warning = (
@@ -1934,6 +2023,8 @@ def generate_clip(
         if clean_output_path:
             out["clean_output_path"] = clean_output_path
         out["bookend_overlaps"] = bookend_overlaps
+        if planned:
+            out["planned_visuals"] = planned
         if hook:
             out["hook"] = hook
         warnings = [

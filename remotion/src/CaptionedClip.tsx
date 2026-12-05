@@ -1,5 +1,5 @@
 import React from "react";
-import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, Sequence, useCurrentFrame, useVideoConfig } from "remotion";
 import { HormoziCaptions } from "./components/HormoziCaptions";
 import { KaraokeCaptions } from "./components/KaraokeCaptions";
 import { SubtleCaptions } from "./components/SubtleCaptions";
@@ -25,6 +25,9 @@ import { resolveTheme } from "./style/theme";
 import { withDefaultTextures } from "./style/textures";
 import type { ThemeInput } from "./style/theme";
 import { StyledCaptions, StyledCards, StyledNameCard } from "./style/styled";
+import { cardAt } from "./cards";
+import { OVERLAY_KINDS } from "./style/overlay";
+import { freeRegion, SAFE_BOTTOM } from "./style/free-band";
 
 export interface CaptionedClipProps {
   videoSrc: string;
@@ -104,7 +107,24 @@ export const CaptionedClip: React.FC<CaptionedClipProps> = ({
   const frame = useCurrentFrame();
 
   const nameCardSeconds = nameCard?.title ? (nameCard.seconds ?? 3) : 0;
-  const pastNameCard = frame / fps >= nameCardSeconds;
+  const nameCardFrom = Math.round((nameCard?.start ?? 0) * fps);
+  // Cards stand aside only while the name card is up, so an opening line can
+  // hold the frame before it arrives.
+  const t = frame / fps;
+  const nameCardStart = nameCardFrom / fps;
+  const pastNameCard = t < nameCardStart || t >= nameCardStart + nameCardSeconds;
+  // A card laid over a full-frame shot takes the chest, where the captions
+  // live, and it says the line anyway: the captions step aside while it is up
+  // rather than both fighting for the only room that is not a face.
+  const overlaid = theme?.placement === "overlay" && pastNameCard ? cardAt(cards ?? [], t) : null;
+  const cardHoldsCaptions = Boolean(overlaid && OVERLAY_KINDS.has(overlaid.kind));
+  // Roughly a name and a title line, plus the caption block it has to clear:
+  // unlike a card, a name card shares the moment with the captions.
+  const NAME_CARD_HEIGHT = 200 + 260;
+
+  const nameRegion = freeRegion(faces, nameCardStart, nameCardStart + nameCardSeconds, height,
+    0, height * SAFE_BOTTOM);
+
   const captionShrink = cards?.length ? CARDED : 1;
 
   /*
@@ -195,7 +215,7 @@ export const CaptionedClip: React.FC<CaptionedClipProps> = ({
     <AbsoluteFill style={{ backgroundColor: "transparent" }}>
       {/* First, so everything below stays up while a card holds the frame. */}
       {theme && cards && cards.length > 0 && pastNameCard && (
-        <StyledCards cards={cards} theme={theme} topInset={topTaken} />
+        <StyledCards cards={cards} theme={theme} topInset={topTaken} faces={faces} />
       )}
       {!theme && cards && cards.length > 0 && pastNameCard && (
         <Cards
@@ -210,7 +230,7 @@ export const CaptionedClip: React.FC<CaptionedClipProps> = ({
         />
       )}
       <Watermark src={logoSrc} height={height} position={logoPosition} scale={logoScale} />
-      {theme && theme.captions === "pack" ? (
+      {cardHoldsCaptions ? null : theme && theme.captions === "pack" ? (
         <StyledCaptions theme={theme} words={words} style={captionStyle} />
       ) : voice.name === "branded" ? (
         <BrandedCaptions words={words} style={captionStyle} faceY={faceY} faces={faces}
@@ -223,20 +243,25 @@ export const CaptionedClip: React.FC<CaptionedClipProps> = ({
           captionPosition={captionPosition} />
       )}
       {theme && nameCard?.title && (
-        <StyledNameCard
-          theme={theme}
-          title={nameCard.title}
-          subtitle={nameCard.subtitle}
-          seconds={nameCardSeconds}
-          top={(topTaken + 12) * captionScale(height)}
-        />
+        <Sequence from={nameCardFrom} layout="none">
+          <StyledNameCard
+            theme={theme}
+            title={nameCard.title}
+            subtitle={nameCard.subtitle}
+            seconds={nameCardSeconds}
+            top={(nameRegion.align === "center" ? (nameRegion.top + nameRegion.bottom) / 2 : nameRegion.bottom)
+              - NAME_CARD_HEIGHT * captionScale(height) * (nameRegion.align === "center" ? 0.5 : 1)}
+          />
+        </Sequence>
       )}
       {!theme && nameCard?.title && (
-        <NameCard
-          {...nameCard}
-          bottom={nameCard.bottom ?? captionZone(captionStyle) + 24}
-          motion={cardMotion}
-        />
+        <Sequence from={nameCardFrom} layout="none">
+          <NameCard
+            {...nameCard}
+            bottom={nameCard.bottom ?? captionZone(captionStyle) + 24}
+            motion={cardMotion}
+          />
+        </Sequence>
       )}
       {topic?.label && <TopicChip {...topic} inset={chipInset} />}
       {progress && <ProgressBar {...progress} />}

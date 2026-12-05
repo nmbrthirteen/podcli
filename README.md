@@ -56,6 +56,8 @@ Runs on macOS (Apple Silicon), Linux (x64 and arm64), and Windows (x64). Intel M
 podcli                       # interactive menu, opens the web studio
 podcli process episode.mp4   # transcribe, pick moments, render clips
 podcli multicam ~/ep12       # sync every camera and mic, cut to the speaker, render the episode
+podcli show new "My Show" --from https://myshow.com --from https://youtube.com/@myshow
+                             # set a show up from its links: knowledge, logo, guests and look
 ```
 
 Clips land in `podcli-clips/` in the directory you ran it from, so each show keeps its own renders. Everything else (knowledge, presets, assets, clip history, cache) lives in one managed folder that follows you between directories. Set `PODCLI_OUTPUT` to render somewhere fixed instead.
@@ -69,6 +71,8 @@ Clips land in `podcli-clips/` in the directory you ran it from, so each show kee
 - Multi-segment cuts that drop filler, long pauses, and tangents
 - Four caption styles: branded, hormozi, karaoke, subtle
 - Logos, intros, outros, and background music from a reusable asset library
+- On-screen visuals with `--visuals`: an opening line, a name card for the guest, and cards for figures, quotes and named companies, planned from every word by your local Claude CLI and kept clear of faces
+- A look designed for your show: `podcli brand design` reads the show's notes and logo and picks the colours, type, surface and motion, then checks they stay legible over the footage
 - Loudness-normalized audio and hardware encoding on VideoToolbox and NVENC, with a CPU fallback
 
 **Editing the full episode**
@@ -80,9 +84,14 @@ Clips land in `podcli-clips/` in the directory you ran it from, so each show kee
 - Same edit from the studio (Multicam edit), the CLI (`podcli multicam <folder>`), or an agent (`manage_multicam`). Re-running reuses the sync and the cut, so only the step you changed runs again
 - With podcli Pro, steer the cut in the cloud editor: `podcli multicam <folder> --cloud` uploads per-camera proxies, a mic mix (about 550 MB for a two-hour, three-camera episode), and the transcript. Your original camera files stay on your computer, and `--pull` renders the cut you made there
 
+**Shows**
+
+- One podcli runs many shows. Each keeps its own knowledge base, logo, look, presets and clip history; `podcli show use <slug>` or `--show <slug>` switches
+- `podcli show new "Name" --from <link>` sets a show up from its website, YouTube channel, podcast feed or newsletter: the knowledge base, logo, artwork, guest list with titles, and the look, with nothing typed by hand
+
 **Finding the moments**
 
-- Whisper transcription (speaker diarization on AssemblyAI, or openai-whisper from a source install or `podcli setup --speakers`), or bring your own transcript as `.txt`, `.srt`, or `.vtt`
+- Whisper transcription (speaker diarization on AssemblyAI, or openai-whisper from a source install or `podcli setup --speakers`), or bring your own transcript as `.txt`, `.srt`, or `.vtt`. A `.txt` transcript is timed against the audio word by word, so captions and cuts land on the speech
 - AssemblyAI as an alternative engine, and yt-dlp to pull an episode straight from a URL
 - AI scoring against your knowledge base, checked against your episode database so it stops resuggesting moments you already published
 - Audio energy and laughter detection to build highlight reels

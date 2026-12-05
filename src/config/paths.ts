@@ -31,6 +31,26 @@ function resolveHome(): string {
 
 const home = resolveHome();
 
+/** Mirrors _resolve_show in backend/config/paths.py. */
+function resolveShow(): string | null {
+  let slug = (process.env.PODCLI_SHOW ?? "").trim();
+
+  if (!slug) {
+    try {
+      slug = readFileSync(join(home, "active-show"), "utf-8").trim();
+    } catch {
+      slug = "";
+    }
+  }
+
+  if (!slug || slug.includes("/") || slug.startsWith(".")) return null;
+
+  return join(home, "shows", slug);
+}
+
+const show = resolveShow();
+const own = show ?? home;
+
 // Hermetic installs run from a bundled runtime where the backend lives outside
 // projectRoot; the launcher points PODCLI_BACKEND at it.
 function resolveBackendDir(): string {
@@ -76,6 +96,7 @@ export const paths = {
   projectRoot,
   backendDir,
   homeMarker,
+  show: own,
   dataDir,
   cache: join(dataDir, "cache"),
   transcripts: join(dataDir, "cache", "transcripts"),
@@ -83,15 +104,15 @@ export const paths = {
   working: join(dataDir, "working"),
   output: outputDir,
   logs: join(dataDir, "logs"),
-  assets: join(home, "assets"),
-  assetsRegistry: join(home, "assets", "registry.json"),
-  history: join(home, "history"),
-  clipsHistory: join(home, "history", "clips.json"),
-  knowledge: join(home, "knowledge"),
+  assets: join(own, "assets"),
+  assetsRegistry: join(own, "assets", "registry.json"),
+  history: join(own, "history"),
+  clipsHistory: join(own, "history", "clips.json"),
+  knowledge: join(own, "knowledge"),
   uiState: join(home, "ui-state.json"),
-  episodeDecisions: join(home, "episode-decisions.json"),
-  corrections: join(home, "corrections.json"),
-  thumbnailConfig: join(home, "thumbnail-config.json"),
+  episodeDecisions: join(own, "episode-decisions.json"),
+  corrections: join(own, "corrections.json"),
+  thumbnailConfig: join(own, "thumbnail-config.json"),
   integrations: join(home, "integrations.json"),
   // Mirrors PODCLI_ENV_FILE from the Go launcher and backend/services/env_settings.py.
   // Reading it from process.cwd() instead is how HF_TOKEN went missing and speaker

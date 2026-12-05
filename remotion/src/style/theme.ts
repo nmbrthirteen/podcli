@@ -80,7 +80,14 @@ export interface Theme {
   };
   type: { display: Face; label: Face; mono: Face; caption: number };
   edge: { kind: EdgeKind; wave: number; fiber: number; rim: number };
-  surface: "paper" | "none";
+  /**
+   * What a card sits on. paper is torn or cut stock; none is type straight on
+   * the shot with a shadow under it; glass a translucent tinted panel; tag a
+   * solid rounded label, the kind a phone's own text tool makes.
+   */
+  surface: "paper" | "none" | "glass" | "tag";
+  /** Corner radius of a glass or tag surface, in unscaled pixels. */
+  radius?: number;
   captions: CaptionChoice;
   mark: "fill" | "color";
   shadow: number;

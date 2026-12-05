@@ -441,8 +441,16 @@ def _run_ai_command(
     prompt_file: str,
     project_dir: str,
     timeout: int,
+    model: Optional[str] = None,
+    tools: Optional[list[str]] = None,
 ) -> subprocess.CompletedProcess:
-    """Execute one AI CLI prompt and return the completed process."""
+    """Execute one AI CLI prompt and return the completed process.
+
+    model only reaches Claude: its names ("opus", "claude-opus-5-5") mean
+    nothing to Codex, which keeps whatever its own config picks. tools lets a
+    Claude run use exactly those tools ("WebFetch", "WebSearch") without asking;
+    every other call keeps them all off.
+    """
     if engine == "codex":
         output_file = prompt_file + ".out"
         # "-" makes codex read the prompt from stdin, keeping the transcript out
@@ -496,9 +504,14 @@ def _run_ai_command(
 
     if shell:
         return run_claude(f'"{cli_path}" --print -p -')
-    result = run_claude([cli_path, "--print", "-p", "-", *CLAUDE_LEAN_FLAGS])
+    chosen = ["--model", model] if model else []
+    flags = CLAUDE_LEAN_FLAGS
+    if tools:
+        allowed = ",".join(tools)
+        flags = ["--tools", allowed, "--allowedTools", allowed, *CLAUDE_LEAN_FLAGS[2:]]
+    result = run_claude([cli_path, "--print", "-p", "-", *chosen, *flags])
     if result.returncode != 0 and _rejects_flags(result.stderr):
-        return run_claude([cli_path, "--print", "-p", "-"])
+        return run_claude([cli_path, "--print", "-p", "-", *chosen])
     return result
 
 

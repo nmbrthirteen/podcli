@@ -8,6 +8,7 @@ caption rendering.
 from __future__ import annotations
 
 import os
+from typing import Optional
 
 from services.encoder import intermediate_x264_flags
 from services.media_probe import FFMPEG_TIMEOUT, ffmpeg_timeout, get_media_duration_seconds
@@ -19,8 +20,12 @@ def cut_segment(
     output_path: str,
     start_second: float,
     end_second: float,
+    video_filter: Optional[str] = None,
 ) -> str:
     """Extract a single time segment from a video file.
+
+    video_filter is applied to the picture as it is cut, for a repair every
+    later step should see, such as covering a logo burned into the source.
 
     Always re-encodes with `-ss` before `-i` for frame-accurate timestamps.
     Stream copy is not an option here: with `-c copy` ffmpeg can only start at
@@ -38,6 +43,7 @@ def cut_segment(
         "-ss", str(start_second),
         "-i", input_path,
         "-t", str(duration),
+        *(["-vf", video_filter] if video_filter else []),
         *intermediate_x264_flags(),
         "-c:a", "aac", "-b:a", "192k",
         "-avoid_negative_ts", "make_zero",
@@ -70,6 +76,7 @@ def cut_multi_segment(
     input_path: str,
     output_path: str,
     segments: list[dict],
+    video_filter: Optional[str] = None,
 ) -> tuple[str, list[float]]:
     """Cut multiple time ranges and concatenate them seamlessly.
 
@@ -83,9 +90,10 @@ def cut_multi_segment(
     the requested end - start; captions timed from the requested length
     instead of the probed one drift further with every cut concatenated in.
     """
+    covered = {"video_filter": video_filter} if video_filter else {}
     if len(segments) == 1:
         out = cut_segment(
-            input_path, output_path, segments[0]["start"], segments[0]["end"]
+            input_path, output_path, segments[0]["start"], segments[0]["end"], **covered
         )
         return out, [probe_duration(out)]
 
@@ -97,7 +105,7 @@ def cut_multi_segment(
         part_durations: list[float] = []
         for i, seg in enumerate(segments):
             part_path = os.path.join(work_dir, f"_part_{i}.mp4")
-            cut_segment(input_path, part_path, seg["start"], seg["end"])
+            cut_segment(input_path, part_path, seg["start"], seg["end"], **covered)
             part_paths.append(part_path)
             part_durations.append(probe_duration(part_path))
 

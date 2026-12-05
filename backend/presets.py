@@ -15,7 +15,7 @@ from typing import Optional
 from config.paths import paths
 from services.formats import FORMATS
 
-PRESETS_DIR = os.path.join(paths["home"], "presets")
+PRESETS_DIR = os.path.join(paths["show"], "presets")
 
 # Back-compat aliases for the vertical format's durations. Source of truth is
 # FORMATS["vertical"]; kept as module-level names because cli.py,
