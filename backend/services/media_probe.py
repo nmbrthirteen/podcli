@@ -23,6 +23,7 @@ from services.encoder import (
     DELIVERY_BUFSIZE,
     DELIVERY_MAXRATE,
     get_video_encode_flags,
+    intermediate_video_flags,
     intermediate_x264_flags,
 )
 from utils.proc import run as proc_run
@@ -114,7 +115,8 @@ def run_ffmpeg_with_fallback(
     lossless instead of at delivery quality.
     """
     if intermediate:
-        enc_flags = fallback_flags = intermediate_x264_flags()
+        enc_flags = intermediate_video_flags()
+        fallback_flags = intermediate_x264_flags()
     else:
         enc_flags = get_video_encode_flags()
         fallback_flags = cpu_flags()

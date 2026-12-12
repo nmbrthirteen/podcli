@@ -674,6 +674,30 @@ def _whisper_py_available() -> bool:
         return True
 
 
+def _whisper_device() -> str:
+    """cuda when torch can see an NVIDIA GPU; PODCLI_WHISPER_DEVICE=cpu|cuda overrides."""
+    forced = os.environ.get("PODCLI_WHISPER_DEVICE", "").strip().lower()
+    if forced in ("cpu", "cuda"):
+        return forced
+    try:
+        import torch
+
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    except Exception:
+        return "cpu"
+
+
+def _load_whisper_model(whisper, model_size: str, device: Optional[str] = None):
+    """Load on CUDA when available; drop to CPU only if the CUDA load fails."""
+    device = device or _whisper_device()
+    if device == "cuda":
+        try:
+            return whisper.load_model(model_size, device="cuda")
+        except Exception as e:
+            print(f"Whisper could not load on CUDA ({e}); using CPU.", file=sys.stderr, flush=True)
+    return whisper.load_model(model_size, device="cpu")
+
+
 def _resolve_whisper_py_fallback(requested: Optional[str], model_size: str, probe_model: bool):
     """Single source of truth for "should an unset whisper-py request fall
     back to whispercpp instead": the one decision resolve_engine_info and
@@ -703,7 +727,7 @@ def _resolve_whisper_py_fallback(requested: Optional[str], model_size: str, prob
     try:
         import whisper
 
-        model = whisper.load_model(model_size)
+        model = _load_whisper_model(whisper, model_size)
         return False, model, None
     except Exception as e:
         if not requested and _whispercpp_ready(model_size):
@@ -890,12 +914,36 @@ def _transcribe_file_inner(
     if progress_callback:
         progress_callback(10, f"Transcribing with Whisper ({model_size})...")
 
-    result = model.transcribe(
-        file_path,
-        language=language,
-        word_timestamps=True,
-        verbose=False,
-    )
+    # Hand Whisper 16 kHz mono PCM (the shared WAV, or one extracted with -vn)
+    # so its own ffmpeg pass never touches the video stream.
+    owned_wav = None
+    audio_in = wav_path if wav_path and os.path.exists(wav_path) else None
+    if audio_in is None:
+        from services.audio_extract import extract_wav_16k_mono
+
+        audio_in = owned_wav = extract_wav_16k_mono(file_path)
+    on_cuda = str(getattr(model, "device", "cpu")).startswith("cuda")
+    try:
+        try:
+            result = model.transcribe(
+                audio_in, language=language, word_timestamps=True, verbose=False, fp16=on_cuda,
+            )
+        except RuntimeError as e:
+            if not on_cuda:
+                raise
+            print(f"Whisper failed on CUDA ({e}); retrying on CPU.", file=sys.stderr, flush=True)
+            import whisper
+
+            model = _load_whisper_model(whisper, model_size, device="cpu")
+            result = model.transcribe(
+                audio_in, language=language, word_timestamps=True, verbose=False, fp16=False,
+            )
+    finally:
+        if owned_wav:
+            try:
+                os.unlink(owned_wav)
+            except OSError:
+                pass
 
     if progress_callback:
         progress_callback(50, "Processing timestamps...")

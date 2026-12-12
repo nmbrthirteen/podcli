@@ -23,7 +23,7 @@ from config.paths import paths
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from services.caption_renderer import render_captions
-from services.encoder import DELIVERY_BUFSIZE, DELIVERY_MAXRATE
+from services.encoder import DELIVERY_BUFSIZE, DELIVERY_MAXRATE, h264_flags
 from services.video_processor import (
     cut_segment,
     cut_multi_segment,
@@ -379,9 +379,9 @@ def _apply_local_transition_smoothing(
         "ffmpeg", "-y",
         "-i", input_path,
         "-vf", vf,
-        "-c:v", "libx264", "-crf", "18", "-preset", "medium",
-        "-maxrate", DELIVERY_MAXRATE, "-bufsize", DELIVERY_BUFSIZE,
-        "-pix_fmt", "yuv420p",
+        *h264_flags(["-c:v", "libx264", "-crf", "18", "-preset", "medium",
+                     "-maxrate", DELIVERY_MAXRATE, "-bufsize", DELIVERY_BUFSIZE,
+                     "-pix_fmt", "yuv420p"]),
         "-c:a", "copy",
         "-movflags", "+faststart",
         output_path,
