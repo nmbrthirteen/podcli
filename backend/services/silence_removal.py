@@ -24,6 +24,7 @@ from config.paths import paths
 from services.audio_extract import extract_wav_16k_mono
 from services.media_probe import get_media_duration_seconds, has_audio_stream
 from utils.proc import run as proc_run
+from services.encoder import h264_flags
 
 try:
     import numpy as np
@@ -462,8 +463,8 @@ def _render_batch(
     if audio:
         command += ["-map", "[aout]"]
     command += [
-        "-c:v", "libx264", "-crf", "18", "-preset", "fast", "-profile:v", "high",
-        "-pix_fmt", "yuv420p",
+        *h264_flags(["-c:v", "libx264", "-crf", "18", "-preset", "fast", "-profile:v", "high",
+                     "-pix_fmt", "yuv420p"]),
     ]
     if audio:
         command += ["-c:a", "aac", "-b:a", "192k"]

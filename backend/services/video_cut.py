@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from typing import Optional
 
-from services.encoder import intermediate_x264_flags
+from services.encoder import intermediate_video_flags
 from services.media_probe import FFMPEG_TIMEOUT, ffmpeg_timeout, get_media_duration_seconds
 from utils.proc import run as proc_run
 
@@ -44,7 +44,7 @@ def cut_segment(
         "-i", input_path,
         "-t", str(duration),
         *(["-vf", video_filter] if video_filter else []),
-        *intermediate_x264_flags(),
+        *intermediate_video_flags(),
         "-c:a", "aac", "-b:a", "192k",
         "-avoid_negative_ts", "make_zero",
         output_path,

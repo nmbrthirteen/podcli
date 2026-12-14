@@ -27,6 +27,33 @@ def _resolve_tool(cmd: Sequence[str]) -> list[str]:
     return list(cmd)
 
 
+# Flag blocks run() swaps out and retries once when a command using them fails.
+# services.encoder registers each h264_nvenc block it hands out against the
+# libx264 block it replaced, so a GPU encode that fails (no driver, too many
+# NVENC sessions, unsupported size) reruns on the CPU instead of failing the job.
+_FLAG_FALLBACKS: dict[tuple[str, ...], tuple[str, ...]] = {}
+
+
+def register_flag_fallback(primary: Sequence[str], fallback: Sequence[str]) -> None:
+    # Last registration wins: delivery flags are re-registered per call so the
+    # retry follows the PODCLI_QUALITY in force at that moment.
+    _FLAG_FALLBACKS[tuple(primary)] = tuple(fallback)
+
+
+def has_flag_fallback(cmd: Sequence[str]) -> bool:
+    """True when run() already retries this command with fallback flags."""
+    return _fallback_cmd(cmd) is not None
+
+
+def _fallback_cmd(cmd: Sequence[str]) -> list[str] | None:
+    for primary, fallback in _FLAG_FALLBACKS.items():
+        n = len(primary)
+        for i in range(len(cmd) - n + 1):
+            if tuple(cmd[i:i + n]) == primary:
+                return [*cmd[:i], *fallback, *cmd[i + n:]]
+    return None
+
+
 class ProcError(RuntimeError):
     """Raised when a wrapped subprocess fails or times out."""
 
@@ -78,6 +105,10 @@ def run(
 
     duration = time.monotonic() - t0
     if result.returncode != 0:
+        alt = _fallback_cmd(cmd)
+        if alt is not None:
+            log.warning("proc.fallback tool=%s rc=%d: retrying with fallback encoder flags", tool, result.returncode)
+            return run(alt, timeout=timeout, check=check, input_text=input_text, cwd=cwd)
         if check:
             log.warning(
                 "proc.fail tool=%s rc=%d duration=%.2fs stderr=%s",

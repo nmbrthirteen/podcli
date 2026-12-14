@@ -23,9 +23,10 @@ from services.encoder import (
     DELIVERY_BUFSIZE,
     DELIVERY_MAXRATE,
     get_video_encode_flags,
+    intermediate_video_flags,
     intermediate_x264_flags,
 )
-from utils.proc import run as proc_run
+from utils.proc import has_flag_fallback, run as proc_run
 
 # Max time for a short probe. Encode timeouts scale with duration via
 # ffmpeg_timeout(); a 40s 1080x1920 libx264 slower pass on CPU can exceed 300s.
@@ -114,7 +115,8 @@ def run_ffmpeg_with_fallback(
     lossless instead of at delivery quality.
     """
     if intermediate:
-        enc_flags = fallback_flags = intermediate_x264_flags()
+        enc_flags = intermediate_video_flags()
+        fallback_flags = intermediate_x264_flags()
     else:
         enc_flags = get_video_encode_flags()
         fallback_flags = cpu_flags()
@@ -127,7 +129,8 @@ def run_ffmpeg_with_fallback(
     if result.returncode == 0:
         return output_path
 
-    if enc_flags != fallback_flags:
+    # proc_run already reran a registered NVENC block on libx264; don't repeat it.
+    if enc_flags != fallback_flags and not has_flag_fallback(cmd):
         print(
             f"Warning: HW encoder failed for {label}, falling back to libx264",
             file=sys.stderr,

@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 from utils.proc import run as proc_run
+from services.encoder import h264_flags
 from utils.log import log_event, warn as log_warn
 import sys
 import tempfile
@@ -885,8 +886,7 @@ def thumbnail_to_video_frame(
             f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black"
         ),
-        "-c:v", "libx264", "-crf", "18", "-preset", "fast",
-        "-pix_fmt", "yuv420p",
+        *h264_flags(["-c:v", "libx264", "-crf", "18", "-preset", "fast", "-pix_fmt", "yuv420p"]),
         "-c:a", "aac", "-b:a", "192k",
         "-shortest",
         output_path,

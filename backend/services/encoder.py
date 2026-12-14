@@ -11,7 +11,7 @@ Returns optimal FFmpeg encoder flags for the current system.
 """
 
 import subprocess
-from utils.proc import run as proc_run, ProcError
+from utils.proc import run as proc_run, ProcError, register_flag_fallback
 import platform
 import tempfile
 import os
@@ -223,9 +223,7 @@ def _get_encoder_flags(encoder: str) -> list[str]:
             "-allow_sw", "1",          # Allow software fallback
         ],
         "h264_nvenc": [
-            "-c:v", "h264_nvenc",
-            "-preset", "p6",           # Slower = higher quality
-            "-cq", "18",               # High quality
+            *nvenc_base_flags(),
             "-maxrate", DELIVERY_MAXRATE, "-bufsize", DELIVERY_BUFSIZE,
             "-profile:v", "high",
             "-pix_fmt", "yuv420p",
@@ -272,10 +270,58 @@ def intermediate_x264_flags() -> list[str]:
     ]
 
 
+NVENC_CQ = os.environ.get("PODCLI_NVENC_CQ", "23")
+
+# libx264-only options; everything else in a flag list (pix_fmt, profile,
+# maxrate/bufsize, -g, muxer options) means the same to h264_nvenc.
+_X264_ONLY = {"-c:v", "-crf", "-preset", "-tune", "-x264-params", "-x264opts"}
+
+
+def nvenc_base_flags(cq: str | None = None) -> list[str]:
+    return ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", cq or NVENC_CQ, "-b:v", "0"]
+
+
+def nvenc_available() -> bool:
+    """True when the runtime probe actually encoded a frame on h264_nvenc."""
+    try:
+        return "h264_nvenc" in detect_encoders()["available"]
+    except Exception:
+        return False
+
+
+def h264_flags(x264_flags: list[str], cq: str | None = None) -> list[str]:
+    """Swap a libx264 flag list (option/value pairs) for h264_nvenc when NVENC works.
+
+    Only the encoder changes: decoding stays on the CPU (no -hwaccel), so
+    VP9/AV1 sources from yt-dlp never reach a GPU decoder that can't take
+    them. The NVENC block is registered with utils.proc, which reruns the
+    command with the original libx264 flags if the GPU encode fails.
+    """
+    x264_flags = list(x264_flags)
+    if not nvenc_available():
+        return x264_flags
+    kept = []
+    for i in range(0, len(x264_flags) - 1, 2):
+        if x264_flags[i] not in _X264_ONLY:
+            kept += x264_flags[i:i + 2]
+    flags = [*nvenc_base_flags(cq), *kept]
+    register_flag_fallback(flags, x264_flags)
+    return flags
+
+
+def intermediate_video_flags() -> list[str]:
+    """intermediate_x264_flags on NVENC when available, held at the same near-lossless target."""
+    return h264_flags(intermediate_x264_flags(), cq=INTERMEDIATE_CRF)
+
+
 def get_video_encode_flags() -> list[str]:
     """Get the best available encoder flags. Main entry point."""
     try:
         info = detect_encoders()
+        if info.get("best") == "h264_nvenc":
+            from services.media_probe import cpu_flags
+
+            register_flag_fallback(info["best_flags"], cpu_flags())
         return info["best_flags"]
     except Exception:
         # Absolute fallback: never let encoder detection break the pipeline

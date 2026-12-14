@@ -16,7 +16,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
-from services.encoder import get_video_encode_flags, intermediate_x264_flags, scale_filter
+from services.encoder import get_video_encode_flags, intermediate_video_flags, scale_filter
 from utils.proc import run as proc_run, ProcError
 from utils.log import log_event, timed
 from services import media_probe
@@ -283,7 +283,7 @@ def _hold_frames(video_path: str, holds: list[tuple[int, int, int]]) -> bool:
     except Exception:
         pass
     cmd = ["ffmpeg", "-y", "-copyts", "-i", video_path, "-filter_complex", ";".join(parts),
-           "-map", current, "-map", "0:a?", *intermediate_x264_flags(), "-pix_fmt", "yuv420p",
+           "-map", current, "-map", "0:a?", *intermediate_video_flags(), "-pix_fmt", "yuv420p",
            *timing, "-c:a", "copy", "-movflags", "+faststart", temp]
     result = proc_run(cmd, timeout=_FFMPEG_TIMEOUT, check=False)
     if result.returncode != 0 or not os.path.exists(temp):
@@ -2086,7 +2086,7 @@ def _track_and_crop_inner(
                         "-i", input_path,
                         "-vf", seg_vf,
                         "-an",
-                        *intermediate_x264_flags(),
+                        *intermediate_video_flags(),
                         "-pix_fmt", "yuv420p",
                         "-avoid_negative_ts", "make_zero",
                         part_path,
@@ -2151,7 +2151,7 @@ def _track_and_crop_inner(
                     if _has_audio_stream(input_path):
                         cmd += ["-map", f"{source_index}:a", "-c:a", "aac", "-b:a", "192k"]
                     cmd += [
-                        *intermediate_x264_flags(),
+                        *intermediate_video_flags(),
                         # xfade answers format negotiation with yuv444p even
                         # when both of its inputs are yuv420p, and nothing here
                         # asked for a format, so this wrote High 4:4:4
@@ -2195,7 +2195,7 @@ def _track_and_crop_inner(
                         "-i", input_path,
                         "-vf", (f"crop={crop_w}:{crop_h}:{_crop_for(r_cx)}:{crop_y},"
                                 f"{_scale(target_w, target_h, input_path)}"),
-                        *intermediate_x264_flags(),
+                        *intermediate_video_flags(),
                         "-pix_fmt", "yuv420p",
                         "-c:a", "aac", "-b:a", "192k", "-ar", "44100",
                         "-avoid_negative_ts", "make_zero",
@@ -2722,7 +2722,7 @@ def _crop_split_screen(
                     "-ss", str(start_t), "-t", str(seg_duration),
                     "-i", input_path,
                     "-vf", vf,
-                    *intermediate_x264_flags(),
+                    *intermediate_video_flags(),
                     "-pix_fmt", "yuv420p",
                     "-c:a", "aac", "-b:a", "192k",
                     "-avoid_negative_ts", "make_zero",

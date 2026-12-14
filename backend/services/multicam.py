@@ -32,7 +32,7 @@ import numpy as np
 
 from config.paths import paths
 from services import multicam_signal as sig
-from services.encoder import filter_path
+from services.encoder import filter_path, h264_flags
 from services.media_probe import get_video_info
 from utils.proc import run as proc_run
 
@@ -1845,8 +1845,9 @@ def build_preview(session: MulticamSession, progress_callback: ProgressCallback 
             gop = str(max(1, round(cam.fps or 25)))
             proc_run([
                 "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", cam.path, "-map", "0:v:0", "-an",
-                "-vf", "scale=-2:540", "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
-                "-g", gop, "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(tmp),
+                "-vf", "scale=-2:540",
+                *h264_flags(["-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-g", gop, "-pix_fmt", "yuv420p"]),
+                "-movflags", "+faststart", str(tmp),
             ], timeout=7200, check=True)
             os.replace(tmp, out)
         proxies[cam.id] = str(out)
@@ -2040,6 +2041,8 @@ def _shot_command(session: MulticamSession, cam: Optional[Source], tl_start: flo
     cam None renders black, which keeps picture and sound aligned across a
     stretch no camera covered.
     """
+    # Shots stay on libx264: they are joined with -c:v copy, so one shot that
+    # fell back from NVENC would put two encoders' streams in one file.
     common = ["-frames:v", str(frames), "-an", *SHOT_ENCODE]
     if cam is None:
         return ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",

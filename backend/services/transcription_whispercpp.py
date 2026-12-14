@@ -66,7 +66,7 @@ def _dtw_preset_for_model(model_path: str) -> Optional[str]:
 def _extract_wav(media_path: str, wav_path: str, ffmpeg: str = "ffmpeg") -> None:
     subprocess.run(
         [ffmpeg, "-y", "-loglevel", "error", "-i", media_path,
-         "-ar", "16000", "-ac", "1", wav_path],
+         "-vn", "-ar", "16000", "-ac", "1", wav_path],
         check=True,
         timeout=1800,
     )

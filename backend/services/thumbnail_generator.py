@@ -799,6 +799,7 @@ def thumbnail_to_video_frame(
     Used to append thumbnail as the last 2 seconds of a short video.
     """
     from utils.proc import run as proc_run
+    from services.encoder import h264_flags
 
     cmd = [
         "ffmpeg", "-y",
@@ -811,8 +812,7 @@ def thumbnail_to_video_frame(
             f"fade=t=in:st=0:d={fade_in},"
             f"fade=t=out:st={duration - fade_out}:d={fade_out}"
         ),
-        "-c:v", "libx264", "-crf", "18", "-preset", "fast",
-        "-pix_fmt", "yuv420p",
+        *h264_flags(["-c:v", "libx264", "-crf", "18", "-preset", "fast", "-pix_fmt", "yuv420p"]),
         "-an",  # No audio for the thumbnail frame
         output_path,
     ]

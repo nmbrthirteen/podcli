@@ -343,17 +343,21 @@ def _concat(parts: list[str], out_path: str, fps: int = 30,
     fc.append("".join(labels) + f"concat=n={n}:v=1:a=1[v][a]")
     filtergraph = "".join(fc)
 
+    from services.encoder import h264_flags
+    from utils.proc import run as proc_run
+
     cmd = [
         FFMPEG, "-y", *inputs,
         "-filter_complex", filtergraph,
         "-map", "[v]", "-map", "[a]",
-        "-c:v", "libx264", "-crf", os.environ.get("PODCLI_CONCAT_CRF", "18"),
-        "-preset", "medium", "-pix_fmt", "yuv420p",
+        *h264_flags(["-c:v", "libx264", "-crf", os.environ.get("PODCLI_CONCAT_CRF", "18"),
+                     "-preset", "medium", "-pix_fmt", "yuv420p"]),
         "-c:a", "aac", "-b:a", "192k", "-ar", "44100",
         "-movflags", "+faststart",
         out_path,
     ]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    # proc_run (not subprocess.run) so a failed NVENC encode reruns on libx264.
+    r = proc_run(cmd, timeout=7200, check=False)
     if r.returncode != 0 or not os.path.exists(out_path):
         raise SystemExit(f"Concat failed:\n{r.stderr[-1000:]}")
     return out_path
