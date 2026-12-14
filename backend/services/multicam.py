@@ -2041,7 +2041,9 @@ def _shot_command(session: MulticamSession, cam: Optional[Source], tl_start: flo
     cam None renders black, which keeps picture and sound aligned across a
     stretch no camera covered.
     """
-    common = ["-frames:v", str(frames), "-an", *h264_flags(list(SHOT_ENCODE))]
+    # Shots stay on libx264: they are joined with -c:v copy, so one shot that
+    # fell back from NVENC would put two encoders' streams in one file.
+    common = ["-frames:v", str(frames), "-an", *SHOT_ENCODE]
     if cam is None:
         return ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
                 "-f", "lavfi", "-i", f"color=c=black:s={width}x{height}:r={fps:.6f}", *common]

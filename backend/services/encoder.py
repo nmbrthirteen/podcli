@@ -319,7 +319,9 @@ def get_video_encode_flags() -> list[str]:
     try:
         info = detect_encoders()
         if info.get("best") == "h264_nvenc":
-            register_flag_fallback(info["best_flags"], _get_encoder_flags("libx264"))
+            from services.media_probe import cpu_flags
+
+            register_flag_fallback(info["best_flags"], cpu_flags())
         return info["best_flags"]
     except Exception:
         # Absolute fallback: never let encoder detection break the pipeline

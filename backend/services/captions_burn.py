@@ -21,7 +21,7 @@ from services.media_probe import (
     get_media_duration_seconds,
     has_audio_stream,
 )
-from utils.proc import run as proc_run
+from utils.proc import has_flag_fallback, run as proc_run
 
 
 def create_gradient_png(
@@ -136,7 +136,7 @@ def burn_captions(
 
     # Fallback to CPU if HW encoder failed
     fallback_flags = cpu_flags()
-    if result.returncode != 0 and enc_flags != fallback_flags:
+    if result.returncode != 0 and enc_flags != fallback_flags and not has_flag_fallback(cmd):
         print(
             "Warning: HW encoder failed for caption burn, falling back to libx264",
             file=sys.stderr,

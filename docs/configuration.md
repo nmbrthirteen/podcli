@@ -10,6 +10,8 @@ Copy `.env.example` to `.env`, or export these in your shell. `setup.sh` copies 
 | `PODCLI_DATA` | managed folder (installed) or `./data` (source) | Runtime data: cache, working files, logs |
 | `PODCLI_OUTPUT` | `./podcli-clips` (installed) or `$PODCLI_DATA/output` (source) | Where rendered clips are written |
 | `PODCLI_QUALITY` | `high` | Render quality profile |
+| `PODCLI_NVENC_CQ` | `23` | NVENC constant-quality target on NVIDIA GPUs. Lower is higher quality; `18` matches the libx264 default. Encodes that fail on NVENC rerun on libx264 |
+| `PODCLI_WHISPER_DEVICE` | auto | `cpu` or `cuda` for the whisper-py engine. Auto picks `cuda` when a CUDA build of torch sees an NVIDIA GPU, and falls back to `cpu` if the GPU load or run fails. whisper.cpp stays on the CPU |
 | `PODCLI_NO_UPDATE` | unset | Set to `1` to skip the update check. Same as `podcli config set update.auto off` |
 | `PODCLI_LOG_LEVEL` | `info` | Logging verbosity |
 | `PODCLI_CLOUD_SYNC` | unset (off) | Set to `1` to upload each rendered clip video and transcript slice to your podcli Pro workspace. Applies only when signed in |

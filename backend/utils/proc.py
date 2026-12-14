@@ -35,7 +35,14 @@ _FLAG_FALLBACKS: dict[tuple[str, ...], tuple[str, ...]] = {}
 
 
 def register_flag_fallback(primary: Sequence[str], fallback: Sequence[str]) -> None:
-    _FLAG_FALLBACKS.setdefault(tuple(primary), tuple(fallback))
+    # Last registration wins: delivery flags are re-registered per call so the
+    # retry follows the PODCLI_QUALITY in force at that moment.
+    _FLAG_FALLBACKS[tuple(primary)] = tuple(fallback)
+
+
+def has_flag_fallback(cmd: Sequence[str]) -> bool:
+    """True when run() already retries this command with fallback flags."""
+    return _fallback_cmd(cmd) is not None
 
 
 def _fallback_cmd(cmd: Sequence[str]) -> list[str] | None:
